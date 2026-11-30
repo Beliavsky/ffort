@@ -30,6 +30,13 @@ This is a development preview implementing a bounded subset of Fortran.
 Unsupported constructs are rejected. Batch execution supports more constructs
 than retained REPL sessions; consult the feature guides for exact restrictions.
 
+## Download
+
+Automated development binaries for Windows x86-64, Linux x86-64 and macOS Apple
+Silicon are published on the [Releases page](https://github.com/Beliavsky/ffort/releases)
+after successful builds from the default branch. See [binary downloads](docs/BINARY-DOWNLOADS.md)
+for runtime requirements and the build process.
+
 ## Build
 
 Install GNU Fortran with Fortran 2018 support, a compatible C compiler, and the

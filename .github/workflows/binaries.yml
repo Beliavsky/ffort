@@ -1,0 +1,86 @@
+name: Build and publish interpreters
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            runner: windows-2022
+          - platform: linux-x86_64
+            runner: ubuntu-22.04
+          - platform: macos-arm64
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fortran-lang/setup-fortran@v1
+        with:
+          compiler: gcc
+          version: '14'
+      - uses: fortran-lang/setup-fpm@v10
+        with:
+          fpm-version: v0.13.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build release executable
+        run: fpm build --profile release
+      - name: Package and smoke-test executable
+        run: python scripts/package_binary.py --platform ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffort-${{ matrix.platform }}
+          path: build/downloads/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish development binaries
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ffort-*
+          path: downloads
+          merge-multiple: true
+      - name: Create prerelease for this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          RELEASE_TAG: build-${{ github.run_number }}-${{ github.run_attempt }}
+          BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Automated development binaries for commit ${SOURCE_SHA}.
+
+          Platforms: Windows x86-64, Linux x86-64, and macOS Apple Silicon (arm64).
+          Extract the archive for your platform. GNU runtime libraries are required;
+          see BINARY-DOWNLOADS.md inside the archive for installation instructions.
+
+          These builds pass CLI, batch, and REPL smoke checks on each platform.
+          They do not represent a full regression-suite certification.
+
+          Build log: ${BUILD_URL}
+          EOF
+          gh release create "$RELEASE_TAG" downloads/* \
+            --target "$SOURCE_SHA" --prerelease --latest=false \
+            --title "Development build ${RELEASE_TAG#build-}" \
+            --notes-file release-notes.md
