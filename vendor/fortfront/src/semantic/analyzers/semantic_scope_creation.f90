@@ -16,31 +16,33 @@ module semantic_scope_creation
 
 contains
 
-    subroutine create_function_scope(arena, func_node, func_index, return_type, scopes)
+    subroutine create_function_scope(arena, func_node, func_index, return_type, scopes, standard_mode)
         type(ast_arena_t), intent(inout) :: arena
         type(function_def_node), intent(in) :: func_node
         integer, intent(in) :: func_index
         type(mono_type_t), intent(in) :: return_type
         type(scope_stack_t), intent(inout) :: scopes
+        logical, intent(in) :: standard_mode
         character(len=:), allocatable :: func_name
 
         func_name = select_function_name(func_node)
         call scopes%enter_function(func_name)
         call register_function_scope_details(arena, func_node, func_index, func_name, &
-            return_type, scopes)
+            return_type, scopes, standard_mode)
     end subroutine create_function_scope
 
     subroutine register_function_scope_details(arena, func_node, func_index, &
-            func_name, return_type, scopes)
+            func_name, return_type, scopes, standard_mode)
         type(ast_arena_t), intent(inout) :: arena
         type(function_def_node), intent(in) :: func_node
         integer, intent(in) :: func_index
         character(len=*), intent(in) :: func_name
         type(mono_type_t), intent(in) :: return_type
         type(scope_stack_t), intent(inout) :: scopes
+        logical, intent(in) :: standard_mode
         character(len=:), allocatable :: result_name
 
-        result_name = resolve_scope_result_name(arena, func_node, func_name)
+        result_name = resolve_scope_result_name(arena, func_node, func_name, standard_mode)
         call register_result_symbols(scopes, result_name, func_name, return_type)
         call update_function_metadata(arena, func_index, result_name, return_type)
     end subroutine register_function_scope_details
@@ -56,10 +58,11 @@ contains
         name = 'anonymous_function'
     end function select_function_name
 
-    function resolve_scope_result_name(arena, func_node, func_name) result(name)
+    function resolve_scope_result_name(arena, func_node, func_name, standard_mode) result(name)
         type(ast_arena_t), intent(in) :: arena
         type(function_def_node), intent(in) :: func_node
         character(len=*), intent(in) :: func_name
+        logical, intent(in) :: standard_mode
         character(len=:), allocatable :: name
 
         if (allocated(func_node%result_variable)) then
@@ -69,6 +72,12 @@ contains
             end if
         end if
 
+        ! Standard Fortran's implicit result is the function's name, even
+        ! when all its assignments occur inside a conditional or a loop.
+        if (standard_mode) then
+            name = func_name
+            return
+        end if
         name = detect_result_name(arena, func_node)
         if (len_trim(name) == 0) then
             if (len_trim(func_name) > 0) then

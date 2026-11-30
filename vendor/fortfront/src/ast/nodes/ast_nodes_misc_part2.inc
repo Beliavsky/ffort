@@ -366,6 +366,11 @@
         lhs%type_spec%kind_value = rhs%type_spec%kind_value
         lhs%type_spec%has_length = rhs%type_spec%has_length
         lhs%type_spec%length_value = rhs%type_spec%length_value
+        if (allocated(rhs%kind_selector_name)) then
+            lhs%kind_selector_name = rhs%kind_selector_name
+        else if (allocated(lhs%kind_selector_name)) then
+            deallocate(lhs%kind_selector_name)
+        end if
 
         ! Copy letter specifications
         if (allocated(rhs%letter_specs)) then

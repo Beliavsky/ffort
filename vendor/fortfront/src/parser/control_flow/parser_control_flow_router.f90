@@ -2,6 +2,7 @@ module parser_control_flow_router_module
     use lexer_core, only: token_t, TK_KEYWORD, TK_WHITESPACE, TK_COMMENT, &
         TK_NEWLINE, to_lower
     use parser_state_module, only: parser_state_t
+    use parser_block_statement_utils_module, only: block_construct_start
     use parser_statement_callbacks_module, only: statement_callbacks_t, &
         null_statement_callbacks, &
         parse_without_parent_interface
@@ -55,7 +56,7 @@ contains
         type(ast_arena_t), intent(inout) :: arena
         type(statement_callbacks_t), intent(in), optional :: callbacks
         integer, intent(in), optional :: parent_index
-        integer :: node_index
+        integer :: node_index, construct_pos
         type(statement_callbacks_t) :: local_callbacks
         type(token_t) :: token
         character(len=:), allocatable :: lowered
@@ -67,6 +68,13 @@ contains
             local_callbacks = default_control_flow_callbacks()
         end if
 
+        ! Explicit PROGRAM bodies route control keywords directly. A name
+        ! such as BLOCK: BLOCK must advance to the second keyword first.
+        construct_pos = block_construct_start(parser%tokens, parser%current_token)
+        if (construct_pos > parser%current_token) then
+            if (to_lower(parser%tokens(construct_pos)%text) == "block") &
+                parser%current_token = construct_pos
+        end if
         token = parser%peek()
         if (token%kind /= TK_KEYWORD) return
         lowered = to_lower(trim(token%text))

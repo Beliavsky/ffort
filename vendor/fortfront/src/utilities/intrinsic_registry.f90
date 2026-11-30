@@ -25,7 +25,7 @@ module intrinsic_registry
     type(intrinsic_signature_t), allocatable :: intrinsic_functions(:)
     logical :: registry_initialized = .false.
     integer, parameter :: MAX_INTRINSIC_SUBROUTINE_NAME_LEN = 32
-    integer, parameter :: NUM_INTRINSIC_SUBROUTINES = 44
+    integer, parameter :: NUM_INTRINSIC_SUBROUTINES = 45
     character(len=MAX_INTRINSIC_SUBROUTINE_NAME_LEN), parameter :: &
         intrinsic_subroutine_names(NUM_INTRINSIC_SUBROUTINES) = &
         [character(len=MAX_INTRINSIC_SUBROUTINE_NAME_LEN) :: &
@@ -33,7 +33,7 @@ module intrinsic_registry
         "cpu_time", "date_and_time", &
         "execute_command_line", "get_command", &
         "get_command_argument", "getcwd", &
-        "get_environment_variable", "move_alloc", &
+        "get_environment_variable", "move_alloc", "mvbits", &
         "random_init", "random_number", &
         "random_seed", "system_clock", &
         "sync_all", "sync_images", &
@@ -165,7 +165,7 @@ contains
 
     ! Initialize the intrinsic function registry
     subroutine initialize_intrinsic_registry()
-        integer, parameter :: NUM_INTRINSICS = 131
+        integer, parameter :: NUM_INTRINSICS = 170
         integer :: i
 
         if (registry_initialized) return
@@ -198,6 +198,10 @@ contains
         call register_c_interop_intrinsics(i)
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
+            name="command_argument_count", return_type="integer", arg_types="", &
+            description="Count command arguments supplied to the program")
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
             name="dprod", return_type="real", arg_types="real,real", &
             description="Elemental double precision product of default REAL operands")
         i = i + 1
@@ -220,6 +224,14 @@ contains
         intrinsic_functions(i) = intrinsic_signature_t( &
             name="rrspacing", return_type="real", arg_types="real", &
             description="Reciprocal relative model spacing")
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="float", return_type="real", arg_types="integer", &
+            description="Convert default integer to default real")
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="logical", return_type="logical", arg_types="logical", &
+            description="Elemental logical kind conversion")
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
             name="dble", return_type="real", arg_types="numeric", &
@@ -276,6 +288,15 @@ contains
         intrinsic_functions(i) = intrinsic_signature_t( &
             name="shiftr", return_type="integer", arg_types="integer,integer", &
             description="Bounded width-aware integer masks and logical shift")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ishft", return_type="integer", arg_types="integer,integer", &
+            description="Width-aware signed shift or partial circular shift")
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ishftc", return_type="integer", arg_types="integer,integer", &
+            description="Width-aware signed shift or partial circular shift")
 
         if (i /= NUM_INTRINSICS) then
             write (error_unit, '(A)') &
@@ -346,6 +367,120 @@ contains
 
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
+            name="selected_char_kind", return_type="integer", arg_types="character", &
+            description="Default character kind selection")
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ichar", return_type="integer", arg_types="character", &
+            description="Character collating code")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="shiftl", return_type="integer", arg_types="integer", &
+            description="Elemental integer bit operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="shifta", return_type="integer", arg_types="integer", &
+            description="Elemental integer bit operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="bge", return_type="logical", arg_types="integer,integer", &
+            description="Elemental bit sequence comparison")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="bgt", return_type="logical", arg_types="integer,integer", &
+            description="Elemental bit sequence comparison")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ble", return_type="logical", arg_types="integer,integer", &
+            description="Elemental bit sequence comparison")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="blt", return_type="logical", arg_types="integer,integer", &
+            description="Elemental bit sequence comparison")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ibset", return_type="integer", arg_types="integer", &
+            description="Elemental bit field operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ibclr", return_type="integer", arg_types="integer", &
+            description="Elemental bit field operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="ibits", return_type="integer", arg_types="integer", &
+            description="Elemental bit field operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="popcnt", return_type="integer", arg_types="integer", &
+            description="Elemental integer bit operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="poppar", return_type="integer", arg_types="integer", &
+            description="Elemental integer bit operation")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="dshiftl", return_type="integer", arg_types="integer", &
+            description="Elemental double logical shift")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="dshiftr", return_type="integer", arg_types="integer", &
+            description="Elemental double logical shift")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="atand", return_type="real", arg_types="real", &
+            description="Elemental arctangent in degrees")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="atan2d", return_type="real", arg_types="real", &
+            description="Elemental arctangent in degrees")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="atanpi", return_type="real", arg_types="real", &
+            description="Elemental arctangent in units of pi")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="atan2pi", return_type="real", arg_types="real", &
+            description="Elemental arctangent in units of pi")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="sinpi", return_type="real", arg_types="real", &
+            description="Elemental trigonometric function of pi times its argument")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="cospi", return_type="real", arg_types="real", &
+            description="Elemental trigonometric function of pi times its argument")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="asinpi", return_type="real", arg_types="real", &
+            description="Elemental inverse trigonometric function in units of pi")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="acospi", return_type="real", arg_types="real", &
+            description="Elemental inverse trigonometric function in units of pi")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
             name="acosd", return_type="real", arg_types="real", &
             description="Elemental degree trigonometric function")
 
@@ -388,6 +523,16 @@ contains
             name="log_gamma", return_type="real", arg_types="real", &
             description="Elemental logarithm of absolute gamma")
         i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="gamma", return_type="real", arg_types="real", &
+            description="Elemental gamma function")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="atanh", return_type="real", arg_types="real", &
+            description="Elemental inverse hyperbolic tangent")
+
+        i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t(name="aint", return_type="real", &
             arg_types="real", description="Elemental real rounding/inverse hyperbolic")
         i = i + 1
@@ -408,6 +553,9 @@ contains
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t(name="set_exponent", return_type="real", &
             arg_types="real,integer", description="Set model exponent")
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t(name="scale", return_type="real", &
+            arg_types="real,integer", description="Scale by an integer power of the model radix")
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t(name="iachar", return_type="integer", &
             arg_types="character", description="ASCII character code")
@@ -524,6 +672,12 @@ contains
 
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
+            name="conjg", return_type="complex", &
+            arg_types="complex", &
+            description="Complex conjugate")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
             name="wrap_add", return_type="unsigned_integer", &
             arg_types="unsigned_integer,unsigned_integer", &
             description="Wraparound unsigned addition")
@@ -543,6 +697,21 @@ contains
 
     subroutine register_array_intrinsics(i)
         integer, intent(inout) :: i
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="iall", return_type="integer", &
+            arg_types="array", description="Integer bit reduction")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="iany", return_type="integer", &
+            arg_types="array", description="Integer bit reduction")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="iparity", return_type="integer", &
+            arg_types="array", description="Integer bit reduction")
 
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
@@ -585,6 +754,12 @@ contains
             name="cshift", return_type="array", &
             arg_types="array,integer,integer", &
             description="Circular shift preserving ARRAY type and rank")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="spread", return_type="array", &
+            arg_types="any,integer,integer", &
+            description="Replicate SOURCE along a new dimension")
 
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
@@ -669,6 +844,12 @@ contains
             name="pack", return_type="array", &
             arg_types="array,logical_array", &
             description="Pack array into vector")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="unpack", return_type="array", &
+            arg_types="vector,logical_array,field", &
+            description="Restore vector values to true mask entries")
     end subroutine register_array_intrinsics
 
     subroutine register_string_intrinsics(i)
@@ -768,6 +949,11 @@ contains
     subroutine register_inquiry_intrinsics(i)
         integer, intent(inout) :: i
 
+        i=i+1
+        intrinsic_functions(i)=intrinsic_signature_t( &
+            name="storage_size",return_type="integer",arg_types="any,integer?", &
+            description="Processor element storage size in bits")
+
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
             name="present", return_type="logical", &
@@ -777,8 +963,13 @@ contains
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &
             name="precision", return_type="integer", &
-            arg_types="real", &
+            arg_types="real|complex", &
             description="Decimal precision")
+
+        i = i + 1
+        intrinsic_functions(i) = intrinsic_signature_t( &
+            name="range", return_type="integer", arg_types="numeric", &
+            description="Decimal exponent range")
 
         i = i + 1
         intrinsic_functions(i) = intrinsic_signature_t( &

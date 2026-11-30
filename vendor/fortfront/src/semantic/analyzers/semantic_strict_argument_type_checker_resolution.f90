@@ -13,6 +13,7 @@ module semantic_strict_argument_type_checker_resolution
 
     public :: find_function_interface_index
     public :: find_subroutine_interface_index
+    public :: map_use_name
 
 contains
 
@@ -331,12 +332,14 @@ contains
 
         renamed_away = .false.
         if (allocated(use_node%rename_list)) then
-            do i = 1, size(use_node%rename_list)
+            ! The producer stores alternating local and remote names, not
+            ! formatted "local=>remote" strings.
+            do i = 1, size(use_node%rename_list) - 1, 2
                 if (.not. allocated(use_node%rename_list(i)%s)) cycle
-                mapping = trim(use_node%rename_list(i)%s)
-                call split_rename(mapping, local_name, remote_name)
-                if (.not. allocated(local_name)) cycle
-                if (.not. allocated(remote_name)) cycle
+                if (.not. allocated(use_node%rename_list(i + 1)%s)) cycle
+                local_name = trim(use_node%rename_list(i)%s)
+                remote_name = trim(use_node%rename_list(i + 1)%s)
+                if (len(local_name) == 0 .or. len(remote_name) == 0) cycle
 
                 if (to_lower(trim(remote_name)) == local_lowered .and. &
                     to_lower(trim(local_name)) /= local_lowered) then

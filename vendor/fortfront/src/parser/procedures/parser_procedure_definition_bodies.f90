@@ -26,12 +26,19 @@ module parser_procedure_definition_bodies_module
         append_prefix_token
     use parser_procedure_shared_module, only: consume_optional_kind_spec, next_type_word_index
     use parser_interface_blocks_module, only: parse_interface_block
-    use ast_nodes_misc, only: contains_node
+    use parser_type_specifications_module, only: parse_implicit_statement, &
+        take_implicit_additional_indices
+    use ast_nodes_misc, only: contains_node, implicit_statement_node
+    use ast_nodes_data, only: declaration_node, parameter_declaration_node
+    use ast_nodes_core, only: identifier_node
+    use ast_nodes_bounds, only: array_bounds_node
+    use parser_type_hooks_module, only: register_type_annotation
+    use parser_dimension_statements_module, only: parse_scoped_dimension_statement
     use ast_arena_modern, only: ast_arena_t
     implicit none
     private
 
-    public :: parse_procedure_body
+    public :: parse_procedure_body, parse_scoped_procedure_body
     public :: parse_interface_body
     public :: reset_nested_internal_procedure_error
     public :: has_nested_internal_procedure_error
@@ -66,8 +73,21 @@ module parser_procedure_definition_bodies_module
 contains
 
     subroutine parse_procedure_body(parser, arena, procedure_name, end_keyword, &
+            body_indices, infer_recursive_flag, parse_function_proc, parse_subroutine_proc)
+        type(parser_state_t), intent(inout) :: parser
+        type(ast_arena_t), intent(inout) :: arena
+        character(len=*), intent(in) :: procedure_name, end_keyword
+        integer, allocatable, intent(out) :: body_indices(:)
+        logical, intent(inout), optional :: infer_recursive_flag
+        procedure(parse_function_definition_iface), optional :: parse_function_proc
+        procedure(parse_subroutine_definition_iface), optional :: parse_subroutine_proc
+        call parse_scoped_procedure_body(parser, arena, procedure_name, end_keyword, &
+            body_indices, infer_recursive_flag, parse_function_proc, parse_subroutine_proc)
+    end subroutine parse_procedure_body
+
+    subroutine parse_scoped_procedure_body(parser, arena, procedure_name, end_keyword, &
             body_indices, infer_recursive_flag, &
-            parse_function_proc, parse_subroutine_proc)
+            parse_function_proc, parse_subroutine_proc, formal_indices)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
         character(len=*), intent(in) :: procedure_name
@@ -76,6 +96,7 @@ contains
         logical, intent(inout), optional :: infer_recursive_flag
         procedure(parse_function_definition_iface), optional :: parse_function_proc
         procedure(parse_subroutine_definition_iface), optional :: parse_subroutine_proc
+        integer, intent(in), optional :: formal_indices(:)
 
         type(token_t) :: token
         integer :: stmt_index
@@ -114,6 +135,11 @@ contains
 
             if (handle_interface_block_in_body(parser, arena, token, body_indices)) &
                 cycle
+            if (handle_real_implicit_in_body(parser, arena, token, body_indices)) &
+                cycle
+            if (present(formal_indices)) then
+                if (handle_implicit_dimension_in_body(parser, arena, token, body_indices, formal_indices)) cycle
+            end if
 
             ! Lazy fortran: detect nested internal procedures (not supported)
             if (token%kind == TK_KEYWORD .and. &
@@ -139,7 +165,229 @@ contains
                 end block
             end if
         end do
-    end subroutine parse_procedure_body
+        if(present(formal_indices))call reject_late_explicit_dimension_type(parser,arena,body_indices)
+    end subroutine parse_scoped_procedure_body
+
+    ! A later written type takes precedence in Fortran, but this producer
+    ! lane cannot safely fold a type written after DIMENSION. Do not let the
+    ! provisional inferred type mask or replace the written declaration.
+    subroutine reject_late_explicit_dimension_type(parser,arena,body)
+        type(parser_state_t),intent(inout)::parser
+        type(ast_arena_t),intent(in)::arena
+        integer,intent(in)::body(:)
+        type(token_t)::entity
+        integer::i,j,k
+        logical::matches
+        do i=1,size(body)
+            if(.not.arena%has_node_at(body(i)))cycle
+            select type(implicit_decl=>arena%entries(body(i))%node)
+            type is(declaration_node)
+                if(.not.implicit_decl%is_inferred.or..not.allocated(implicit_decl%var_name))cycle
+                do j=i+1,size(body)
+                    if(.not.arena%has_node_at(body(j)).or.body(i)==body(j))cycle
+                    select type(written=>arena%entries(body(j))%node)
+                    type is(declaration_node)
+                        if(written%is_inferred.or..not.allocated(written%type_name))cycle
+                        if(len_trim(written%type_name)==0)cycle
+                        matches=.false.
+                        if(allocated(written%var_name)) &
+                            matches=to_lower(trim(written%var_name))==implicit_decl%var_name
+                        if(written%is_multi_declaration.and.allocated(written%var_names))then
+                            do k=1,size(written%var_names)
+                                if(to_lower(trim(written%var_names(k)))==implicit_decl%var_name)matches=.true.
+                            end do
+                        end if
+                        if(.not.matches)cycle
+                        entity%kind=TK_IDENTIFIER
+                        entity%text=implicit_decl%var_name
+                        entity%line=implicit_decl%line
+                        entity%column=implicit_decl%column
+                        call parser%error_at_token("Explicit type must precede this DIMENSION declaration",entity)
+                        return
+                    end select
+                end do
+            end select
+        end do
+    end subroutine reject_late_explicit_dimension_type
+
+    logical function handle_implicit_dimension_in_body(parser, arena, token, body, formals) result(handled)
+        type(parser_state_t),intent(inout)::parser
+        type(ast_arena_t),intent(inout)::arena
+        type(token_t),intent(in)::token
+        integer,allocatable,intent(inout)::body(:)
+        integer,intent(in)::formals(:)
+        type(token_t),allocatable,target::statement(:),compact(:)
+        type(parser_state_t)::statement_parser
+        type(token_t)::entity
+        integer,allocatable::applied(:)
+        character(len=:),allocatable::profile
+        integer::stmt_size,stmt_end,first,j
+        handled=.false.
+        if(token%kind/=TK_KEYWORD.or.to_lower(token%text)/='dimension')return
+        if(get_standardizer_input_mode()/=INPUT_MODE_STANDARD)return
+        profile=scoped_dimension_implicit_real(arena,body)
+        if(len(profile)==0)return
+        first=parser%current_token+1
+        do
+            entity=parser%get_token_at_index(first)
+            if(entity%kind/=TK_WHITESPACE)exit
+            first=first+1
+        end do
+        ! DIMENSION can be an ordinary variable name.
+        if(entity%kind/=TK_IDENTIFIER.and.entity%kind/=TK_KEYWORD)then
+            if(entity%kind/=TK_OPERATOR.or.entity%text/='::')return
+        end if
+        call collect_statement_tokens(parser,token,statement,stmt_size,stmt_end)
+        if(stmt_size<=0)return
+        compact=pack(statement,statement%kind/=TK_WHITESPACE)
+        statement_parser=create_parser_state(compact)
+        if(associated(parser%diagnostic_sink))statement_parser%diagnostic_sink=>parser%diagnostic_sink
+        first=parse_scoped_dimension_statement(statement_parser,arena,body,formals,profile,applied)
+        if(first>0.and..not.statement_parser%has_errors())call reject_unconsumed_tokens(statement_parser)
+        call parser%absorb_errors(statement_parser)
+        do j=1,size(applied)
+            call append_inferred_integer_lead(arena,applied(j),body,formals)
+            if(.not.any(body==applied(j)))body=[body,applied(j)]
+        end do
+        parser%current_token=stmt_end+1
+        handled=.true.
+    end function handle_implicit_dimension_in_body
+
+    subroutine append_inferred_integer_lead(arena,matrix,body,formals)
+        type(ast_arena_t),intent(inout)::arena
+        integer,intent(in)::matrix,formals(:)
+        integer,allocatable,intent(inout)::body(:)
+        type(declaration_node)::decl
+        integer::lead,star,j,f
+        character(len=:),allocatable::name
+        if(.not.arena%has_node_at(matrix))return
+        select type(a=>arena%entries(matrix)%node)
+        type is(declaration_node)
+            if(a%has_intent.or..not.allocated(a%dimension_indices))return
+            if(size(a%dimension_indices)/=2)return
+            lead=a%dimension_indices(1);star=a%dimension_indices(2)
+        class default
+            return
+        end select
+        if(.not.arena%has_node_at(star).or..not.arena%has_node_at(lead))return
+        select type(dim=>arena%entries(star)%node)
+        type is(array_bounds_node)
+            if(.not.dim%is_assumed_size)return
+        class default
+            return
+        end select
+        select type(dim=>arena%entries(lead)%node)
+        type is(identifier_node)
+            if(.not.allocated(dim%name))return
+            name=to_lower(trim(dim%name))
+        class default
+            return
+        end select
+        if(len(name)<1)return
+        if(name(:1)<'i'.or.name(:1)>'n')return
+        do j=1,size(body)
+            if(.not.arena%has_node_at(body(j)))cycle
+            select type(d=>arena%entries(body(j))%node)
+            type is(declaration_node)
+                if(allocated(d%var_name))then
+                    if(to_lower(trim(d%var_name))==name)return
+                end if
+                if(allocated(d%var_names))then
+                    do f=1,size(d%var_names)
+                        if(to_lower(trim(d%var_names(f)))==name)return
+                    end do
+                end if
+            end select
+        end do
+        f=0
+        do j=1,size(formals)
+            if(.not.arena%has_node_at(formals(j)))cycle
+            select type(param=>arena%entries(formals(j))%node)
+            type is(parameter_declaration_node)
+                if(.not.allocated(param%name))cycle
+                if(to_lower(trim(param%name))/=name)cycle
+                if(f/=0)return
+                f=formals(j);decl%line=param%line;decl%column=param%column
+            end select
+        end do
+        if(f==0)return
+        ! The semantic pass independently checks the actual module's inherited
+        ! mapping before this provisional INT4 formal can be used.
+        decl%type_name='integer';decl%var_name=name;decl%is_inferred=.true.
+        call arena%push(decl,'declaration',0)
+        body=[body,arena%size]
+        call register_type_annotation(arena%size,'integer',[name])
+    end subroutine append_inferred_integer_lead
+
+    function scoped_dimension_implicit_real(arena,body) result(profile)
+        type(ast_arena_t),intent(in)::arena
+        integer,intent(in)::body(:)
+        character(len=:),allocatable::profile
+        character(len=8)::kind_text
+        integer::j,seen
+        profile='';seen=0
+        do j=1,size(body)
+            if(.not.arena%has_node_at(body(j)))cycle
+            select type(node=>arena%entries(body(j))%node)
+            type is(implicit_statement_node)
+                seen=seen+1
+                if(seen/=1.or.node%is_none.or..not.node%type_spec%has_kind.or. &
+                    .not.allocated(node%type_spec%type_name).or..not.allocated(node%letter_specs))exit
+                if(node%type_spec%type_name/='real'.or.size(node%letter_specs)/=2)exit
+                if(to_lower(node%letter_specs(1)%start_letter)/='a'.or. &
+                    to_lower(node%letter_specs(1)%end_letter)/='h'.or. &
+                    to_lower(node%letter_specs(2)%start_letter)/='o'.or. &
+                    to_lower(node%letter_specs(2)%end_letter)/='z')exit
+                if(allocated(node%kind_selector_name))then
+                    if(len_trim(node%kind_selector_name)==0)exit
+                    profile='real('//to_lower(trim(node%kind_selector_name))//')'
+                else if(node%type_spec%kind_value==4.or.node%type_spec%kind_value==8)then
+                    write(kind_text,'(i0)')node%type_spec%kind_value
+                    profile='real('//trim(kind_text)//')'
+                end if
+            end select
+        end do
+        if(seen/=1)profile=''
+    end function scoped_dimension_implicit_real
+
+    logical function handle_real_implicit_in_body(parser, arena, token, &
+            body_indices) result(handled)
+        type(parser_state_t), intent(inout) :: parser
+        type(ast_arena_t), intent(inout) :: arena
+        type(token_t), intent(in) :: token
+        integer, allocatable, intent(inout) :: body_indices(:)
+        type(token_t) :: next
+        type(token_t), allocatable, target :: statement(:), compact(:)
+        type(parser_state_t) :: statement_parser
+        integer :: pos, stmt, stmt_size, stmt_end
+        integer, allocatable :: extras(:)
+
+        handled = .false.
+        if (token%kind /= TK_KEYWORD) return
+        if (to_lower(token%text) /= "implicit") return
+        pos = parser%current_token + 1
+        do
+            next = parser%get_token_at_index(pos)
+            if (next%kind /= TK_WHITESPACE) exit
+            pos = pos + 1
+        end do
+        if (next%kind /= TK_KEYWORD .or. to_lower(next%text) /= "real") return
+
+        call collect_statement_tokens(parser, token, statement, stmt_size, stmt_end)
+        if (stmt_size <= 0) return
+        compact = pack(statement, statement%kind /= TK_WHITESPACE)
+        statement_parser = create_parser_state(compact)
+        if (associated(parser%diagnostic_sink)) then
+            statement_parser%diagnostic_sink => parser%diagnostic_sink
+        end if
+        stmt = parse_implicit_statement(statement_parser, arena)
+        extras = take_implicit_additional_indices()
+        if (.not. statement_parser%has_errors()) call reject_unconsumed_tokens(statement_parser)
+        call parser%absorb_errors(statement_parser)
+        if (stmt > 0) body_indices = [body_indices, stmt, extras]
+        parser%current_token = stmt_end + 1
+        handled = .true.
+    end function handle_real_implicit_in_body
 
     logical function handle_structural_contains(parser, arena, token, &
             procedure_name, end_keyword, &
@@ -544,7 +792,7 @@ contains
         integer, intent(out) :: stmt_end
 
         integer :: stmt_start
-        integer :: construct_pos
+        integer :: construct_pos, after_label, labeled_construct
         logical :: unaccounted
 
         ! Performance: work directly with parser%tokens instead of copying
@@ -554,6 +802,21 @@ contains
         ! keyword; the span still has to be located from the terminator of the
         ! construct, not from the end of the first line (issue #2967).
         construct_pos = block_construct_start(parser%tokens, stmt_start)
+        ! A numeric label on a structured DO opener belongs to the same
+        ! statement as the entire DO/END DO token slice.
+        if (first_token%kind == TK_NUMBER) then
+            after_label = stmt_start + 1
+            do while (after_label <= size(parser%tokens))
+                if (parser%tokens(after_label)%kind /= TK_WHITESPACE) exit
+                after_label = after_label + 1
+            end do
+            labeled_construct = block_construct_start(parser%tokens, after_label)
+            if (labeled_construct > 0) then
+                if (parser%tokens(labeled_construct)%line == first_token%line .and. &
+                    to_lower(parser%tokens(labeled_construct)%text) == "do") &
+                    construct_pos = labeled_construct
+            end if
+        end if
         if (to_lower(first_token%text) == "forall" .or. to_lower(first_token%text) == "where") then
             stmt_end = find_statement_end(parser%tokens, stmt_start)
         else if (construct_pos > 0) then
@@ -791,7 +1054,7 @@ contains
                 ! other construct parsers are handed the slice that starts at
                 ! the construct keyword (issue #2967).
                 if (trim(token_lower) == "do") then
-                    allocate (construct_tokens, source=stmt_tokens)
+                    allocate (construct_tokens, source=stmt_tokens(first_token:size(stmt_tokens)))
                 else
                     allocate (construct_tokens, &
                         source=stmt_tokens(keyword_token:size(stmt_tokens)))
@@ -1188,9 +1451,11 @@ contains
         end do
     end subroutine parse_contains_section
 
-    subroutine parse_interface_body(parser, arena, procedure_name, end_keyword, &
+    recursive subroutine parse_interface_body(parser, arena, procedure_name, end_keyword, &
             body_indices)
         use parser_declarations_core_module, only: parse_declaration
+        use parser_declarations_multi_module, only: parse_multi_declaration
+        use parser_utils, only: analyze_declaration_structure
         use parser_import_resolution_module, only: parse_use_statement
         use parser_interface_import_module, only: parse_import_statement
         type(parser_state_t), intent(inout) :: parser
@@ -1200,7 +1465,10 @@ contains
         integer, allocatable, intent(out) :: body_indices(:)
 
         type(token_t) :: token
+        type(parser_prefix_buffer_t) :: nested_prefix
         integer :: stmt_index
+        integer, allocatable :: entity_indices(:)
+        logical :: has_initializer, has_comma
         character(len=:), allocatable :: lowered
 
         allocate (body_indices(0))
@@ -1226,12 +1494,35 @@ contains
 
             if (token%kind == TK_KEYWORD .or. token%kind == TK_IDENTIFIER) then
                 lowered = to_lower(trim(token%text))
+                if (lowered == "interface") then
+                    call nested_prefix%clear()
+                    stmt_index = parse_interface_block(parser, arena, nested_prefix)
+                    if (stmt_index > 0) body_indices = [body_indices, stmt_index]
+                    cycle
+                end if
+                if (lowered == "implicit") then
+                    stmt_index = parse_implicit_statement(parser, arena)
+                    if (stmt_index > 0) body_indices = [body_indices, stmt_index]
+                    cycle
+                end if
                 if (is_interface_body_declaration(lowered)) then
                     if (lowered == "use") then
                         stmt_index = parse_use_statement(parser, arena)
                     else if (lowered == "import") then
                         stmt_index = parse_import_statement(parser, arena)
                     else
+                        select case (lowered)
+                        case ("integer", "real", "logical", "character", "complex", &
+                              "double", "doubleprecision", "type", "class", "procedure")
+                            call analyze_declaration_structure(parser, has_initializer, has_comma)
+                            if (has_comma) then
+                                ! A shape on one declarator does not apply to its siblings.
+                                ! Keep each entity's dimensions in the independent interface AST.
+                                entity_indices = parse_multi_declaration(parser, arena)
+                                body_indices = [body_indices, pack(entity_indices, entity_indices > 0)]
+                                cycle
+                            end if
+                        end select
                         stmt_index = parse_declaration(parser, arena)
                     end if
                     if (stmt_index > 0) then

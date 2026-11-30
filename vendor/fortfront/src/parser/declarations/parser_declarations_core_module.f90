@@ -1,5 +1,5 @@
 module parser_declarations_core_module
-    use lexer_core, only: token_t, TK_IDENTIFIER, TK_KEYWORD, TK_NEWLINE, &
+    use lexer_core, only: TK_NUMBER, token_t, TK_IDENTIFIER, TK_KEYWORD, TK_NEWLINE, &
         TK_WHITESPACE, TK_COMMENT, TK_OPERATOR, to_lower
     use parser_state_module, only: parser_state_t
     use ast_arena_modern, only: ast_arena_t
@@ -25,6 +25,7 @@ module parser_declarations_core_module
     public :: parse_save_statement
     public :: parse_declaration_with_result
     public :: parse_array_dimensions
+    public :: parse_entity_character_length, apply_entity_character_length
     public :: skip_declaration_separator
     public :: procedure_decl_has_attributes
 
@@ -123,7 +124,7 @@ contains
         type(type_specifier_t) :: type_spec
         type(declaration_attribute_info_t) :: attr_info
         type(token_t) :: identifier_token
-        integer :: initializer_index
+        integer :: initializer_index, entity_length
         integer, allocatable :: local_dimension_indices(:)
         logical :: has_local_dimensions
         character(len=:), allocatable :: var_name
@@ -160,6 +161,8 @@ contains
         var_name = identifier_token%text
         call parse_variable_dimensions(parser, arena, local_dimension_indices, &
             has_local_dimensions)
+        call parse_entity_character_length(parser, type_spec, entity_length)
+        if (entity_length >= 0) call apply_entity_character_length(type_spec, entity_length)
         handled_multi = handle_multi_variable_declaration( &
             parser, arena, type_spec, attr_info, identifier_token, &
             decl_index, has_local_dimensions, local_dimension_indices)
@@ -410,6 +413,45 @@ contains
     end subroutine grow_var_name_buffer
 
 
+    subroutine parse_entity_character_length(parser, type_spec, length)
+        type(parser_state_t), intent(inout) :: parser
+        type(type_specifier_t), intent(in) :: type_spec
+        integer, intent(out) :: length
+        integer :: ios
+        type(token_t) :: token
+        length = -1
+        if (.not. allocated(type_spec%base_keyword)) return
+        if (to_lower(type_spec%base_keyword) /= "character" .or. parser%is_at_end()) return
+        token = parser%peek()
+        if (token%text /= "*") return
+        token = parser%consume()
+        token = parser%peek()
+        if (token%kind /= TK_NUMBER .or. len(token%text) == 0) then
+            call parser%error_at_token("Expected a fixed entity CHARACTER length", token)
+            return
+        end if
+        if (verify(token%text, "0123456789") /= 0) then
+            call parser%error_at_token("Expected an unsigned entity CHARACTER length", token)
+            return
+        end if
+        read(token%text, *, iostat=ios) length
+        if (ios /= 0 .or. length < 0 .or. length > 65536) then
+            call parser%error_at_token("Entity CHARACTER length outside 0:65536", token)
+            length = -1
+            return
+        end if
+        token = parser%consume()
+    end subroutine parse_entity_character_length
+
+    subroutine apply_entity_character_length(type_spec, length)
+        type(type_specifier_t), intent(inout) :: type_spec
+        integer, intent(in) :: length
+        character(len=16) :: number
+        write(number, '(i0)') length
+        type_spec%has_character_length = .true.
+        type_spec%character_length_expr = trim(number)
+    end subroutine apply_entity_character_length
+
     subroutine parse_variable_dimensions(parser, arena, dimension_indices, &
             has_dimensions)
         type(parser_state_t), intent(inout) :: parser
@@ -518,12 +560,12 @@ contains
             next_token = parser%get_token_at_index(parser%current_token + 1)
             next_lower = to_lower(trim(next_token%text))
             if (trim(next_lower) == "precision") return
-        case ("in", "out", "inout", "data", "procedure", "precision", "doubleprecision")
+        case ("in", "out", "inout", "data", "procedure", "precision", "doubleprecision", "default", "rank")
             ! The type/attribute grammar has already been consumed here, so
             ! PROCEDURE is an entity name, not a procedure declaration prefix.
             ! Contextual keywords can act as identifiers within declarations
         case ("stop", "call", "cycle", "exit", "return", "error", "continue", "goto", &
-                "go", "entry", "select", "contains", "else", "dimension", &
+                "go", "entry", "select", "case", "contains", "else", "dimension", &
                 "common", "program", "module", "if", "format", &
                 "read", "write", "print", "open", "close", "inquire", &
                 "backspace", "rewind", "endfile")

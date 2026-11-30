@@ -1,6 +1,6 @@
 module semantic_procedure_utils
     use type_system_unified, only: mono_type_t, create_mono_type, TDOUBLE, TINT, &
-        TLOGICAL, TREAL, TCHAR
+        TLOGICAL, TREAL, TCHAR, TCOMPLEX
     use ast_arena_modern, only: ast_arena_t
     use ast_nodes_core, only: assignment_node, identifier_node
     use ast_nodes_procedure, only: function_def_node
@@ -54,6 +54,8 @@ contains
             mono = create_mono_type(TLOGICAL)
         case ('character')
             mono = create_mono_type(TCHAR)
+        case ('complex')
+            mono = create_mono_type(TCOMPLEX)
         case default
             mono%kind = 0
         end select

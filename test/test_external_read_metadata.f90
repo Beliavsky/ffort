@@ -4,6 +4,7 @@ program test_external_read_metadata
     use fi_ir
     use fi_parser, only: parse_subset
     use fi_frontend, only: verify_frontend
+    use fi_runtime, only: execute_program,input_unit_t
     implicit none
     character(*),parameter::nl=new_line('a')
     character(*),parameter::prefix='program p'//nl//'implicit none'//nl// &
@@ -18,6 +19,7 @@ program test_external_read_metadata
         'read(line,*,iostat=stat) word,a,b,c,d0,d,e,f,g0'//nl//'end program'
     type(program_t)::p,q
     type(diagnostic_t)::d
+    type(input_unit_t)::inputs(1)
     integer::j,k,pc,unit,target,status,which,checks,alternate_unit,alternate_line
     character(:),allocatable::changed
     checks=0;which=0
@@ -41,7 +43,7 @@ program test_external_read_metadata
         q=p
         select case(which)
         case(1);q%code(pc)%op=op_read_internal
-        case(2);q%code(pc)%a=0
+        case(2);q%code(pc)%a=-1
         case(3);q%code(pc)%a=q%ne+1
         case(4);q%code(pc)%b=-1
         case(5);q%code(pc)%b=q%ne+1
@@ -60,7 +62,7 @@ program test_external_read_metadata
         case(18);q%code(pc)%advance_mode=1
         case(19);deallocate(q%code(pc)%format)
         case(20);q%code(pc)%format='*'
-        case(21);q%code(pc)%format='(a4)'
+        case(21);q%code(pc)%format='(a0)'
         case(22);q%code(pc)%format='(2a)'
         case(23);q%code(pc)%format='(a/)'
         case(24);q%code(pc)%format='(a,a)'
@@ -102,6 +104,10 @@ program test_external_read_metadata
         if(which==19) then
             ! An absent format now denotes structurally valid list-directed input.
             call expect(valid_external_read(q,q%code(pc)),'list format structurally valid')
+        else if(which==26)then
+            ! Empty advancing external formatted READ is legal IR, but its
+            ! missing destination still disagrees with the original source.
+            call expect(valid_external_read(q,q%code(pc)),'empty formatted read structurally valid')
         else
             call expect(.not.valid_external_read(q,q%code(pc)),'external mutated public gate')
         end if
@@ -122,17 +128,30 @@ program test_external_read_metadata
     call expect(d%code==1,'exact literal format spelling bound to source')
     call accept_statement('read(unit=unit,fmt=" ( A ) ",iostat=stat) line')
     call accept_statement("read(unit,'(a)') line")
-    call reject_statement('read(10,"(a)") line')
-    call reject_statement('read(*,"(a)") line')
+    call accept_statement('read(10,"(a)") line')
+    call accept_statement('read(*,"(a)") line')
     call accept_statement('read(unit,*) line')
-    call reject_statement('read(unit,"(a4)") line')
+    call accept_statement('read(unit,"(a4)") line')
+    call reject_statement('read(unit,"(a0)") line')
     call reject_statement('read(unit,"(2a)") line')
     call reject_statement('read(unit,"(a/)") line')
     call reject_statement('read(unit,"(a,a)") line')
-    call reject_statement('read(unit,line) line')
+    call accept_statement('read(unit,line) line')
+    call reject_statement('read(unit,(line)) line')
+    changed=prefix//'unit=10'//nl//'read(unit,line) line'//nl//'end program'
+    d=diagnostic_t();call parse_subset(changed,q,d)
+    call expect(d%code==0,'undefined dynamic format parses')
+    call verify_frontend(changed,q,d)
+    call expect(d%code==0,'undefined dynamic format producer agrees')
+    inputs(1)=input_unit_t(unit=10,data='record'//nl)
+    d=diagnostic_t();call execute_program(q,d,input_units=inputs)
+    call expect(d%code/=0,'undefined dynamic format runtime rejection')
+    call expect(allocated(d%message),'undefined format diagnostic exists')
+    call expect(index(d%message,'uninitialized')>0,'undefined format diagnostic is not unbound-unit failure')
+    call expect(inputs(1)%position==1.and..not.inputs(1)%endfile,'undefined format preserves explicit input cursor')
     call reject_statement('read(unit,"(a)",iostat=unit) line')
     call reject_statement('read(unit,"(a)",iostat=stat) line,other_line')
-    call reject_statement('read(unit,"(a)")')
+    call accept_statement('read(unit,"(a)")')
     call reject_statement('read(unit,"(a)") n')
     call reject_statement('read(unit,"(a)") line(1:2)')
     call reject_statement('read((unit),"(a)") line')

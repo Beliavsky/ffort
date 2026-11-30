@@ -1,0 +1,11 @@
+--- a/read_matrix_alloc.f90
++++ b/read_matrix_alloc.f90
+@@ -181,7 +181,7 @@
+    read (text,*,iostat=ierr_read) cdummy,xx(i)
+    if (ierr_read /= 0) then
+       if (write_err_) then
+-         write (*,"(a,i0,a,2(1x,i0),a)") msg // "for i = ",i," shape(xx) =",shape(xx)," could not read xx(i,:) from " // &
++         write (*,"(a,i0,a,1x,i0,a)") msg // "for i = ",i," size(xx) =",size(xx)," could not read xx(i) from " // &
+                                          "'" // trim(text) // "'"
+       end if
+       backspace(iu)

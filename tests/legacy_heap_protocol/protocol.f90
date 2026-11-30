@@ -1,0 +1,84 @@
+program t
+    implicit none
+    integer :: state, i, j, cmp, step
+    real(8) :: x(5), y(5)
+    x=[4d0,1d0,2d0,3d0,99d0]
+    y=[100d0,101d0,102d0,103d0,199d0]
+    call parallel_order(0,x,y)
+    call parallel_order(1,x,y)
+    if(any(x/=[4d0,1d0,2d0,3d0,99d0])) stop 1
+    call parallel_order(4,x,y)
+    if(any(x/=[1d0,2d0,3d0,4d0,99d0])) stop 2
+    if(any(y/=[101d0,102d0,103d0,100d0,199d0])) stop 3
+    print *,x
+    print *,y
+    state=0
+    cmp=0
+    do step=1,5
+        call exchange_request(2,state,i,j,cmp)
+        print *,state,i,j
+        if(state==0) exit
+        cmp=1
+    end do
+    if(state/=0.or.step/=5) stop 4
+end program
+
+subroutine parallel_order(n,x,y)
+    implicit none
+    integer :: n
+    real(8) :: x(n)
+    real(8) :: y(n)
+    real(8) :: tmp
+    integer :: state, i, j, cmp
+    if(n<=1) return
+    state=0
+    cmp=0
+    i=0
+    j=0
+    do
+        call exchange_request(n,state,i,j,cmp)
+        if(state==0) exit
+        if(state<0) then
+            cmp=1
+            if(x(i)<=x(j)) cmp=-1
+        else
+            tmp=x(i)
+            x(i)=x(j)
+            x(j)=tmp
+            tmp=y(i)
+            y(i)=y(j)
+            y(j)=tmp
+        end if
+    end do
+end subroutine
+
+subroutine exchange_request(n,state,i,j,cmp)
+    implicit none
+    integer :: n,state,i,j,cmp
+    integer,save :: next_index=0, pass=0
+    if(state==0) then
+        next_index=0
+        pass=1
+    else if(state==-1) then
+        if(cmp>0) then
+            i=next_index
+            j=i+1
+            state=1
+            return
+        end if
+    end if
+    next_index=next_index+1
+    if(next_index>=n) then
+        if(pass>=n) then
+            state=0
+            i=0
+            j=0
+            return
+        end if
+        pass=pass+1
+        next_index=1
+    end if
+    i=next_index
+    j=i+1
+    state=-1
+end subroutine

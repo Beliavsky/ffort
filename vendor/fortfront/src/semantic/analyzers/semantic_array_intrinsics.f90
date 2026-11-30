@@ -1,9 +1,13 @@
 module semantic_array_intrinsics
     use type_system_unified, only: mono_type_t, create_mono_type, TINT, TREAL, &
-        TLOGICAL, TARRAY
+        TLOGICAL, TARRAY, TCHAR, TDOUBLE
     use type_array_safe, only: safe_extract_array_rank, safe_peel_array_to_base
     use ast_arena_modern, only: ast_arena_t
-    use ast_nodes_core, only: call_or_subscript_node, array_literal_node, assignment_node, identifier_node
+    use ast_nodes_core, only: call_or_subscript_node, array_literal_node, assignment_node, identifier_node, binary_op_node
+    use frontend_compiler_type_queries, only: resolve_expression_type, resolved_type_query_t
+    use frontend_compiler_resolution, only: declaration_binding_t, resolve_identifier_binding
+    use ast_nodes_data, only: declaration_node, parameter_declaration_node
+    use ast_nodes_bounds, only: array_bounds_node, range_expression_node
     use string_utils_mod, only: to_lower
     use semantic_array_type_builders, only: build_deferred_shape_array, &
         build_fixed_shape_array
@@ -48,6 +52,8 @@ contains
         case ("matmul")
             typ = handle_matmul_intrinsic(arena, call_node, get_type_fn, &
                 num_args)
+        case ("spread")
+            typ = handle_spread_intrinsic(arena, call_node, get_type_fn)
         case ("cshift")
             typ = handle_cshift_intrinsic(arena, call_node, get_type_fn)
         case ("reshape")
@@ -56,6 +62,8 @@ contains
             typ = handle_transpose_intrinsic(arena, call_node, get_type_fn)
         case ("pack")
             typ = handle_pack_intrinsic(arena, call_node, get_type_fn)
+        case ("unpack")
+            typ = handle_unpack_intrinsic(arena, call_node, get_type_fn)
         case ("size")
             typ = create_mono_type(TINT)
         case ("lbound", "ubound")
@@ -64,6 +72,61 @@ contains
             typ = handle_generic_array_intrinsic(lowered_name)
         end select
     end function infer_array_intrinsic_type
+
+    function handle_spread_intrinsic(arena, call_node, get_type_fn) result(typ)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(in) :: call_node
+        procedure(get_type_lookup) :: get_type_fn
+        type(mono_type_t) :: typ, source_type, element_type
+        type(resolved_type_query_t) :: resolved
+        integer :: actuals(3), i, arg, slot, rank
+        logical :: named
+        typ%kind=0; actuals=0; named=.false.
+        if (.not.allocated(call_node%arg_indices)) return
+        if (size(call_node%arg_indices)/=3) return
+        do i=1,3
+            arg=call_node%arg_indices(i);slot=i
+            if (.not.arena%has_node_at(arg)) return
+            select type(actual=>arena%entries(arg)%node)
+            type is(assignment_node)
+                if (.not.actual%is_keyword_argument.or.actual%is_walrus) return
+                named=.true.
+                if (.not.arena%has_node_at(actual%target_index)) return
+                select type(key=>arena%entries(actual%target_index)%node)
+                type is(identifier_node)
+                    if (.not.allocated(key%name)) return
+                    select case(to_lower(key%name))
+                    case('source');slot=1
+                    case('dim');slot=2
+                    case('ncopies');slot=3
+                    case default;return
+                    end select
+                class default
+                    return
+                end select
+                arg=actual%value_index
+            class default
+                if(named)return
+            end select
+            if (.not.arena%has_node_at(arg).or.actuals(slot)/=0) return
+            actuals(slot)=arg
+        end do
+        if(any(actuals==0))return
+        source_type=get_type_fn(arena,actuals(1))
+        call source_type%sync_from_arena()
+        call safe_extract_array_rank(source_type,rank,element_type)
+        resolved=resolve_expression_type(arena,actuals(1))
+        if(resolved%found)then
+            rank=resolved%rank
+            select case(resolved%type_kind)
+            case(TINT,TREAL,TLOGICAL)
+                if(element_type%kind/=resolved%type_kind)element_type=create_mono_type(resolved%type_kind)
+                if(resolved%type_kind==TREAL.and.resolved%kind_value==8)element_type=create_mono_type(TDOUBLE)
+            end select
+        end if
+        if(rank<0.or.rank>1)return
+        typ=build_deferred_shape_array(element_type,rank+1)
+    end function handle_spread_intrinsic
 
     recursive function handle_cshift_intrinsic(arena, call_node, get_type_fn) result(typ)
         type(ast_arena_t), intent(inout) :: arena
@@ -203,28 +266,83 @@ contains
         procedure(get_type_lookup) :: get_type_fn
         type(mono_type_t) :: typ
         type(mono_type_t) :: element_type
-        integer :: ndims
+        type(mono_type_t) :: shape_type, shape_element
+        type(resolved_type_query_t) :: resolved_source
+        integer :: ndims, source, shape, i, arg, slot, shape_rank
+        integer :: actuals(4)
         integer, allocatable :: dimension_sizes(:)
-        logical :: has_literal_dimensions
+        logical :: has_literal_dimensions, named
 
-        ! Note: Constant folding is now done at program level for lazy Fortran
-        ! (see analyze_program_node_arena in semantic_analyzer_context_impl.f90)
-
-        element_type = create_mono_type(TREAL)
+        typ%kind = 0
+        actuals = 0
+        named = .false.
+        if (.not. allocated(call_node%arg_indices)) return
+        if (lbound(call_node%arg_indices,1) /= 1) return
+        if (size(call_node%arg_indices) < 2 .or. size(call_node%arg_indices) > 4) return
+        do i = 1, size(call_node%arg_indices)
+            arg = call_node%arg_indices(i)
+            if (.not. arena%has_node_at(arg)) return
+            slot = i
+            select type (actual => arena%entries(arg)%node)
+            type is (assignment_node)
+                if (.not. actual%is_keyword_argument .or. actual%is_walrus) return
+                named = .true.
+                if (.not. arena%has_node_at(actual%target_index)) return
+                select type (key => arena%entries(actual%target_index)%node)
+                type is (identifier_node)
+                    if (.not. allocated(key%name)) return
+                    select case (to_lower(key%name))
+                    case ('source'); slot = 1
+                    case ('shape'); slot = 2
+                    case ('pad'); slot = 3
+                    case ('order'); slot = 4
+                    case default; return
+                    end select
+                class default
+                    return
+                end select
+                arg = actual%value_index
+            class default
+                if (named) return
+            end select
+            if (.not. arena%has_node_at(arg)) return
+            if (actuals(slot) /= 0) return
+            actuals(slot) = arg
+        end do
+        source = actuals(1)
+        shape = actuals(2)
+        if (source == 0 .or. shape == 0) return
+        element_type = get_type_fn(arena, source)
+        call element_type%sync_from_arena()
+        element_type = safe_peel_array_to_base(element_type)
+        if (element_type%kind == TARRAY) return
+        ! Provisional inference can retain implicit typing for declared names.
+        ! Use the independently scope-resolved SOURCE type, never its values.
+        resolved_source = resolve_expression_type(arena, source)
+        if (resolved_source%found) then
+            select case (resolved_source%type_kind)
+            case (TINT, TREAL, TLOGICAL, TCHAR)
+                if (element_type%kind /= resolved_source%type_kind) &
+                    element_type = create_mono_type(resolved_source%type_kind)
+                if (resolved_source%type_kind == TREAL .and. &
+                    resolved_source%kind_value == 8) element_type = create_mono_type(TDOUBLE)
+                if (resolved_source%type_kind == TCHAR .and. &
+                    resolved_source%storage_size_bits >= 0) &
+                    element_type = create_mono_type(TCHAR, &
+                    char_size=resolved_source%storage_size_bits/8)
+            end select
+        end if
         ndims = 0
-        if (allocated(call_node%arg_indices)) then
-            if (size(call_node%arg_indices) >= 1) then
-                element_type = get_type_fn(arena, call_node%arg_indices(1))
-                if (element_type%kind == TARRAY .and. element_type%has_args()) &
-                    then
-                    element_type = element_type%get_arg(1)
-                end if
-            end if
-            if (size(call_node%arg_indices) >= 2) then
-                call extract_reshape_dimensions(arena, &
-                    call_node%arg_indices(2), &
-                    ndims, dimension_sizes, &
-                    has_literal_dimensions)
+        call extract_reshape_dimensions(arena, shape, ndims, &
+            dimension_sizes, has_literal_dimensions)
+        if (.not. has_literal_dimensions) then
+            ndims = 0
+            shape_type = get_type_fn(arena, shape)
+            call shape_type%sync_from_arena()
+            call safe_extract_array_rank(shape_type, shape_rank, shape_element)
+            if (shape_rank == 1 .and. shape_element%kind == TINT) then
+                if (shape_type%size >= 1 .and. shape_type%size <= 15) ndims = shape_type%size
+                if (ndims == 0) ndims = declared_shape_length(arena, shape)
             end if
         end if
 
@@ -237,6 +355,86 @@ contains
             typ = build_deferred_shape_array(element_type, ndims)
         end if
     end function handle_reshape_intrinsic
+
+    integer function declared_shape_length(arena, index) result(extent)
+        type(ast_arena_t), intent(inout) :: arena
+        integer, intent(in) :: index
+        type(declaration_binding_t) :: binding
+        character(:), allocatable :: error_msg
+        integer :: dim, lo, hi
+        logical :: ok
+        extent = 0
+        if (.not. arena%has_node_at(index)) return
+        select type (node => arena%entries(index)%node)
+        type is (identifier_node)
+        class default
+            return
+        end select
+        call resolve_identifier_binding(arena, index, binding, error_msg)
+        if (.not. binding%found) return
+        if (.not. arena%has_node_at(binding%declaration_node_index)) return
+        dim = 0
+        select type (decl => arena%entries(binding%declaration_node_index)%node)
+        type is (declaration_node)
+            if (.not. allocated(decl%dimension_indices)) return
+            if (lbound(decl%dimension_indices,1) /= 1) return
+            if (size(decl%dimension_indices) /= 1) return
+            dim = decl%dimension_indices(1)
+        type is (parameter_declaration_node)
+            if (.not. allocated(decl%dimension_indices)) return
+            if (lbound(decl%dimension_indices,1) /= 1) return
+            if (size(decl%dimension_indices) /= 1) return
+            dim = decl%dimension_indices(1)
+        end select
+        if (.not. arena%has_node_at(dim)) return
+        lo = 1
+        select type (bound => arena%entries(dim)%node)
+        type is (array_bounds_node)
+            if (bound%is_assumed_shape .or. bound%is_deferred_shape .or. &
+                bound%is_assumed_size .or. bound%is_assumed_rank) return
+            if (bound%lower_bound_index > 0) then
+                ok = shape_bound_value(arena, bound%lower_bound_index, lo)
+                if (.not. ok) return
+            end if
+            ok = shape_bound_value(arena, bound%upper_bound_index, hi)
+        type is (range_expression_node)
+            if (bound%stride_index > 0) return
+            if (bound%start_index > 0) then
+                ok = shape_bound_value(arena, bound%start_index, lo)
+                if (.not. ok) return
+            end if
+            ok = shape_bound_value(arena, bound%end_index, hi)
+        class default
+            ok = shape_bound_value(arena, dim, hi)
+        end select
+        if (.not. ok) return
+        ! Only a bounded result-rank is needed, never the SHAPE values.
+        if (int(hi,8)-int(lo,8)+1_8 < 1_8 .or. &
+            int(hi,8)-int(lo,8)+1_8 > 15_8) return
+        extent = int(int(hi,8)-int(lo,8)+1_8)
+    end function declared_shape_length
+
+    logical function shape_bound_value(arena, index, value) result(ok)
+        type(ast_arena_t), intent(inout) :: arena
+        integer, intent(in) :: index
+        integer, intent(out) :: value
+        integer :: magnitude
+        ok = get_constant_integer_value(arena, index, value)
+        if (ok .or. .not. arena%has_node_at(index)) return
+        select type (node => arena%entries(index)%node)
+        type is (binary_op_node)
+            if (.not. node%is_unary_minus) return
+            if (.not. allocated(node%operator)) return
+            if (node%operator /= '-') return
+            ok = get_constant_integer_value(arena, node%right_index, magnitude)
+            if (.not. ok) return
+            if (magnitude < -huge(magnitude)) then
+                ok = .false.
+                return
+            end if
+            value = -magnitude
+        end select
+    end function shape_bound_value
 
     function handle_transpose_intrinsic(arena, call_node, get_type_fn) result(typ)
         type(ast_arena_t), intent(inout) :: arena
@@ -262,6 +460,52 @@ contains
         result_rank = max(2, max(1, arg_rank))
         typ = build_deferred_shape_array(element_type, result_rank)
     end function handle_transpose_intrinsic
+
+    function handle_unpack_intrinsic(arena, call_node, get_type_fn) result(typ)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(in) :: call_node
+        procedure(get_type_lookup) :: get_type_fn
+        type(mono_type_t) :: typ, vector_type, mask_type, element_type, logical_type
+        integer :: actuals(3), i, arg, slot, vector_rank, mask_rank
+
+        typ%kind = 0
+        actuals = 0
+        if (.not. allocated(call_node%arg_indices)) return
+        if (size(call_node%arg_indices) /= 3) return
+        do i = 1, 3
+            arg = call_node%arg_indices(i); slot = i
+            if (.not. arena%has_node_at(arg)) return
+            select type (actual => arena%entries(arg)%node)
+            type is (assignment_node)
+                if (.not. actual%is_keyword_argument .or. actual%is_walrus) return
+                if (.not. arena%has_node_at(actual%target_index)) return
+                select type (key => arena%entries(actual%target_index)%node)
+                type is (identifier_node)
+                    if (.not. allocated(key%name)) return
+                    select case (to_lower(key%name))
+                    case ('vector'); slot = 1
+                    case ('mask'); slot = 2
+                    case ('field'); slot = 3
+                    case default; return
+                    end select
+                class default
+                    return
+                end select
+                arg = actual%value_index
+            end select
+            if (.not. arena%has_node_at(arg) .or. actuals(slot) /= 0) return
+            actuals(slot) = arg
+        end do
+        if (any(actuals == 0)) return
+        vector_type = get_type_fn(arena, actuals(1))
+        mask_type = get_type_fn(arena, actuals(2))
+        call vector_type%sync_from_arena()
+        call mask_type%sync_from_arena()
+        call safe_extract_array_rank(vector_type, vector_rank, element_type)
+        call safe_extract_array_rank(mask_type, mask_rank, logical_type)
+        if (vector_rank /= 1 .or. mask_rank < 1 .or. logical_type%kind /= TLOGICAL) return
+        typ = build_deferred_shape_array(element_type, mask_rank)
+    end function handle_unpack_intrinsic
 
     function handle_pack_intrinsic(arena, call_node, get_type_fn) result(typ)
         type(ast_arena_t), intent(inout) :: arena

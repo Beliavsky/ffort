@@ -20,11 +20,15 @@ module frontend_compiler_api
         set_standardizer_input_mode
     use ast_monomorphization, only: transform_monomorphization
     use ast_nodes_data, only: multi_unit_container_node
+    use ast_nodes_core, only: program_node
+    use frontend_statement_spec_section, only: convert_statement_function_if_needed, &
+        update_spec_section_state
     implicit none
     private
 
     type :: compiler_frontend_options_t
         logical :: run_semantics = .true.
+        logical :: classify_main_statement_functions = .false.
         ! Explicit opt-in for standard allocatable intrinsic assignment. Other
         ! strict-mode policy checks remain active; existing API default stays.
         logical :: allow_allocatable_reallocation = .false.
@@ -57,6 +61,34 @@ module frontend_compiler_api
     public :: compile_frontend_from_file
 
 contains
+
+    recursive subroutine classify_main_statement_functions(arena, root)
+        type(ast_arena_t), intent(inout) :: arena
+        integer, intent(in) :: root
+        integer, allocatable :: body(:), declarations(:)
+        integer :: j
+        logical :: in_spec
+
+        if (.not. arena%has_node_at(root)) return
+        select type (unit => arena%entries(root)%node)
+        type is (multi_unit_container_node)
+            if (.not. allocated(unit%body_indices)) return
+            body = unit%body_indices
+            do j = 1, size(body)
+                call classify_main_statement_functions(arena, body(j))
+            end do
+        type is (program_node)
+            if (.not. allocated(unit%body_indices)) return
+            body = unit%body_indices
+            declarations = [integer ::]
+            in_spec = .true.
+            do j = 1, size(body)
+                if (.not. in_spec) exit
+                call convert_statement_function_if_needed(arena, body(j), declarations)
+                call update_spec_section_state(arena, body(j), in_spec, declarations)
+            end do
+        end select
+    end subroutine classify_main_statement_functions
 
     subroutine compile_frontend_from_string(source_code, result, options)
         character(len=*), intent(in) :: source_code
@@ -117,6 +149,8 @@ contains
             end if
         end if
 
+        if (opts%classify_main_statement_functions) &
+            call classify_main_statement_functions(result%arena, result%root_index)
         result%parse_ok = result%root_index > 0
         call move_alloc(local_tokens, result%tokens)
 

@@ -70,6 +70,15 @@ program test_metadata_limits
         'subroutine last()'//nl//'print *,1'//nl//'end subroutine'//nl//'end module'//nl// &
         'program main'//nl//'end'//nl
     call parse_subset(source,p,d)
+    call expect(.true.,'')
+    ! Static stdout is now allowed, but mutable module state remains an
+    ! external effect even when reached through two helper subroutines.
+    source='module library'//nl//'integer::state=0'//nl//'contains'//nl// &
+        'integer function outer()'//nl//'call middle()'//nl//'outer=1'//nl//'end function'//nl// &
+        'subroutine middle()'//nl//'call last()'//nl//'end subroutine'//nl// &
+        'subroutine last()'//nl//'state=1'//nl//'end subroutine'//nl//'end module'//nl// &
+        'program main'//nl//'end'//nl
+    call parse_subset(source,p,d)
     call expect(.false.,'External side effects')
     source='module library'//nl//'interface dispatch'//nl//'module procedure worker'//nl//'end interface'//nl// &
         'contains'//nl//'subroutine worker()'//nl//'end subroutine'//nl//'end module'//nl// &
@@ -90,7 +99,7 @@ program test_metadata_limits
     call expect(.false.,'USE ONLY storage too short')
     call compile_program('program main'//nl//'end'//nl,p,d)
     call expect(.true.,'')
-    print '(a)','PASS: 23 metadata boundary, graph, storage and recovery checks'
+    print '(a)','PASS: 24 metadata boundary, graph, storage and recovery checks'
 contains
     function number(i) result(text)
         integer,intent(in)::i

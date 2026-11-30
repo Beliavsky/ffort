@@ -109,7 +109,14 @@ program test_runtime_formats
   case(37);q%symbols(s)%is_parameter=.true.
   end select
   d=diagnostic_t();call verify_frontend(source,q,d);call require(d%code/=0,'adapter rejects format mutation')
-  d=diagnostic_t();call execute_program(q,d);call require(d%code==2,'runtime rejects format mutation')
+  d=diagnostic_t();call execute_program(q,d)
+  if(k==33)then
+   ! Parenthesized names are now valid internal format expressions, but the
+   ! unchanged source above must still reject the forged parenthesis flag.
+   call require(d%code==0,'runtime accepts supported parenthesized name')
+  else
+   call require(d%code==2,'runtime rejects format mutation')
+  end if
  end do
  q=p;q%expressions(e)%symbol=other
  d=diagnostic_t();call verify_frontend(source,q,d);call require(d%code/=0,'coherent alternate symbol rejected by source identity')

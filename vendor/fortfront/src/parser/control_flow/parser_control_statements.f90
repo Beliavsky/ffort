@@ -42,12 +42,16 @@ contains
         stop_code_index = 0
         stop_message = ""
 
-        if (token%kind == TK_STRING) then
+        if (token%kind == TK_STRING .and. stop_literal_starts_concat(parser)) then
+            ! Keep the complete expression, including its leading literal.
+            stop_code_index = parse_comparison(parser, arena)
+        else if (token%kind == TK_STRING) then
             ! String literal message
             stop_message = token%text
             token = parser%consume()
-        else if (token%kind == TK_NUMBER .or. token%kind == TK_IDENTIFIER) then
-            ! Integer expression or variable
+        else if (token%kind == TK_NUMBER .or. token%kind == TK_IDENTIFIER .or. &
+                 (token%kind == TK_OPERATOR .and. token%text == "(")) then
+            ! Scalar stop code or message expression (including grouping).
             stop_code_index = parse_comparison(parser, arena)
         end if
 
@@ -65,6 +69,22 @@ contains
                 line=line, column=column)
         end if
     end function parse_stop_statement
+
+    logical function stop_literal_starts_concat(parser) result(found)
+        type(parser_state_t), intent(in) :: parser
+        type(token_t) :: token
+        integer :: i
+
+        found = .false.
+        ! A continuation is already one logical statement in the parser's
+        ! token slice. Do not peek past a newline, comment or semicolon.
+        do i = parser%current_token + 1, parser%get_token_count()
+            token = parser%get_token_at_index(i)
+            if (token%kind == TK_WHITESPACE) cycle
+            found = token%kind == TK_OPERATOR .and. token%text == "//"
+            return
+        end do
+    end function stop_literal_starts_concat
 
     subroutine skip_stop_specifiers(parser, arena)
         !! Consume `, quiet= <scalar-logical-expr>` after a STOP or ERROR STOP
@@ -435,14 +455,14 @@ contains
         ! Check for optional error code or message
         token = parser%peek()
         error_code_index = 0
-        error_message = ""
 
         if (token%kind == TK_STRING) then
             ! String literal message
             error_message = token%text
             token = parser%consume()
-        else if (token%kind == TK_NUMBER .or. token%kind == TK_IDENTIFIER) then
-            ! Integer expression or variable
+        else if (token%kind == TK_NUMBER .or. token%kind == TK_IDENTIFIER .or. &
+                 (token%kind == TK_OPERATOR .and. token%text == "(")) then
+            ! Scalar stop code or message expression (including grouping).
             error_code_index = parse_comparison(parser, arena)
             if (error_code_index <= 0) then
                 ! Failed to parse error code expression - create basic error stop
@@ -453,8 +473,13 @@ contains
         call skip_stop_specifiers(parser, arena)
 
         ! Create ERROR STOP node
-        error_stop_index = push_error_stop(arena, error_code_index, error_message, &
-            line=line, column=column)
+        if (allocated(error_message)) then
+            error_stop_index = push_error_stop(arena, error_code_index, error_message, &
+                line=line, column=column)
+        else
+            error_stop_index = push_error_stop(arena, error_code_index, &
+                line=line, column=column)
+        end if
     end function parse_error_stop_statement
 
     function parse_pause_statement(parser, arena) result(pause_index)
@@ -513,7 +538,7 @@ contains
 
         ! Check for optional loop label
         token = parser%peek()
-        if (token%kind == TK_IDENTIFIER) then
+        if (token%kind == TK_IDENTIFIER .or. token%kind == TK_KEYWORD) then
             loop_label = token%text
             token = parser%consume()
         else
@@ -546,7 +571,7 @@ contains
 
         ! Check for optional loop label
         token = parser%peek()
-        if (token%kind == TK_IDENTIFIER) then
+        if (token%kind == TK_IDENTIFIER .or. token%kind == TK_KEYWORD) then
             loop_label = token%text
             token = parser%consume()
         else

@@ -781,6 +781,7 @@
         type(implicit_statement_node), intent(in) :: node
         character(len=:), allocatable :: code, type_part, letter_part
         integer :: i
+        character(len=32) :: kind_text
 
         if (node%is_none) then
             code = "implicit none"
@@ -793,6 +794,13 @@
                 type_part = trim(node%type_spec%type_name)
             else
                 type_part = "real"
+            end if
+
+            if (allocated(node%kind_selector_name)) then
+                type_part = type_part // "(" // node%kind_selector_name // ")"
+            else if (node%type_spec%has_kind .and. node%type_spec%kind_value > 0) then
+                write(kind_text, '(i0)') node%type_spec%kind_value
+                type_part = type_part // "(" // trim(kind_text) // ")"
             end if
 
             ! Build letter range specification

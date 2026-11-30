@@ -132,7 +132,11 @@ program test_random_seed_empty
         end select
         source='program p'//nl//'integer::n,a(2)'//nl//'print *,123'//nl//source//nl//'end program'
         call parse_subset(source,p,d)
-        call expect(d%code==1,'reject nonempty or malformed intrinsic source before execution')
+        if(which<=4)then
+            call expect(d%code==0,'accept newly supported seed controls')
+        else
+            call expect(d%code==1,'reject malformed intrinsic source before execution')
+        end if
     end do
     do which=1,3
         select case(which)

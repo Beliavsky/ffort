@@ -3,24 +3,27 @@ program test_repl_growth_source
     use fi_ir
     use fi_parser,only:parse_subset
     use fi_frontend,only:verify_frontend
-    use fi_repl_growth_source,only:plain_scalar_declaration,stage_scalar_declaration
+    use fi_repl_growth_source,only:stage_scalar_declaration
     implicit none
     character(*),parameter::nl=new_line('a'),header='program repl_session'//nl//'implicit none'//nl
     character(*),parameter::footer='end program repl_session'//nl
     character(60),parameter::bad_lines(18)=[character(60):: &
         'integer x','integer :: x,y','integer(4) :: x','integer, save :: x', &
-        'real :: x=1','logical :: x(2)','character :: x','integer :: x; print *,1', &
+        'real :: x=1','logical :: x(2):','character :: x','integer :: x; print *,1', &
         'integer :: x &','integer :: 1x','integer :: _x','integer ::','real :: x%y', &
         'integer :: if','integer :: program','integer :: x y','integer :: x()','logical :: x=>y']
     type(program_t)::p
     type(diagnostic_t)::d
     character(:),allocatable::body,staged,expected,original
     integer::checks=0,k,line
-    call check(plain_scalar_declaration('integer :: fresh'),'integer grammar')
-    call check(plain_scalar_declaration('  ReAl :: Fresh ! Keep CASE & ;'),'case and comment')
-    call check(plain_scalar_declaration(achar(9)//'logical'//achar(9)//':: okay'),'tab grammar')
+    body=''
+    call fixture()
+    call stage('integer :: fresh',3,.true.)
+    call stage('  ReAl :: Fresh ! Keep CASE & ;',3,.true.)
+    call stage(achar(9)//'logical'//achar(9)//':: okay',3,.true.)
+    call stage('logical :: x(2)',3,.true.)
     do k=1,size(bad_lines)
-        call check(.not.plain_scalar_declaration(trim(bad_lines(k))),'strict excluded grammar')
+        call stage(trim(bad_lines(k)),0,.false.)
     end do
     body='integer :: i'//nl//'! Before executable'//nl//'i=1'//nl
     call fixture()

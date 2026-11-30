@@ -12,7 +12,7 @@ module parser_declarations_derived_module
     use parser_submodule_placement_module, only: reject_misplaced_submodule
     use string_utils_mod, only: to_lower
     use string_types, only: string_t
-    use ast_nodes_data, only: derived_type_node, PARAM_KIND, PARAM_LEN, &
+    use ast_nodes_data, only: derived_type_node, type_binding_node, PARAM_KIND, PARAM_LEN, &
         PARAM_UNKNOWN
     use parser_expressions_module, only: parse_comparison
     implicit none
@@ -363,6 +363,8 @@ contains
                         call expand_binding_storage(bind_indices, bind_capacity)
                     end if
                     bind_indices(binding_count) = bind_index
+                    call append_specific_binding_list(parser, arena, bind_index, &
+                        bind_indices, binding_count, bind_capacity)
                     call skip_component_trivia(parser)
                 else
                     call skip_failed_component(parser)
@@ -865,7 +867,8 @@ contains
 
         token = parser%consume()
         binding_name = trim(token%text)
-        if (to_lower(binding_name) == 'write' .or. to_lower(binding_name) == 'read') then
+        if (to_lower(binding_name) == 'write' .or. to_lower(binding_name) == 'read' .or. &
+            to_lower(binding_name) == 'operator') then
             token = parser%peek()
             if (token%text == '(') then
                 token = parser%consume()
@@ -1007,6 +1010,39 @@ contains
             token = parser%consume()
         end if
     end subroutine read_interface_name
+
+    subroutine append_specific_binding_list(parser, arena, first, indices, count, capacity)
+        type(parser_state_t), intent(inout) :: parser
+        type(ast_arena_t), intent(inout) :: arena
+        integer, intent(in) :: first
+        integer, allocatable, intent(inout) :: indices(:)
+        integer, intent(inout) :: count, capacity
+        type(type_binding_node) :: head
+        type(token_t) :: token
+        character(len=:), allocatable :: name, target
+        integer :: member
+        select type (node => arena%entries(first)%node)
+        type is (type_binding_node)
+            if (node%is_generic .or. node%is_final) return
+            head = node
+        class default
+            return
+        end select
+        do while (.not. parser%is_at_end())
+            token = parser%peek()
+            if (token%kind /= TK_OPERATOR .or. token%text /= ",") exit
+            token = parser%consume()
+            if (.not. read_binding_name(parser, name)) return
+            call read_binding_target(parser, target)
+            member = push_type_binding(arena, name, implementation=target, &
+                is_deferred=head%is_deferred, pass_arg=head%pass_arg, &
+                accessibility=head%accessibility, interface_name=head%interface_name, &
+                pass_name=head%pass_name, line=head%line, column=head%column)
+            count = count + 1
+            if (count > capacity) call expand_binding_storage(indices, capacity)
+            indices(count) = member
+        end do
+    end subroutine append_specific_binding_list
 
     function parse_type_bound_procedure(parser, arena) result(binding_index)
         use string_types, only: string_t

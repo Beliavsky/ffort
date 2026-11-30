@@ -132,7 +132,7 @@ program test_row_gather
     d=diagnostic_t();call verify_frontend(actual_source,q,d)
     if(d%code==0) error stop 'adapter accepted unparenthesized gather actual'
     d=diagnostic_t();call execute_program(q,d)
-    if(d%code==0) error stop 'runtime accepted unparenthesized gather actual'
+    if(d%code/=0) error stop 'runtime rejected safe bare INTENT(IN) matrix gather actual'
     checks=checks+2
     print *, 'PASS: row gather and producer safety checks:',checks
 contains

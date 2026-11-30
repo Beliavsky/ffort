@@ -44,7 +44,7 @@ module parser_expressions_module
         token_is_terminator, &
         is_legacy_array_literal_start
     use parser_expression_operator_utils_module, only: PREC_ASSIGNMENT, PREC_RANGE, &
-        PREC_LOGICAL_EQV, &
+        PREC_DEFINED_BINARY, PREC_LOGICAL_EQV, &
         PREC_LOGICAL_OR, &
         PREC_LOGICAL_AND, &
         PREC_NOT, &
@@ -69,7 +69,7 @@ module parser_expressions_module
     private
 
     ! Public expression parsing interface
-    public :: parse_expression
+    public :: parse_expression, parse_assignment_rhs
     public :: parse_range, parse_logical_eqv, parse_logical_or, parse_logical_and, &
         parse_comparison
     public :: parse_concatenation, parse_term, parse_factor, parse_power, &
@@ -331,7 +331,7 @@ contains
         literal = trim(first_text)//trim(second_text)
     end function combine_boz_literal_text
 
-    subroutine handle_closing_paren(parser, arena, view, operators, operands, &
+    recursive subroutine handle_closing_paren(parser, arena, view, operators, operands, &
             prefix_stack, token, expect_operand)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -346,6 +346,7 @@ contains
 
         call reduce_until_group(operators, operands, arena)
         op_entry = operator_stack_pop(operators)
+        token = view_consume_token(view, parser)
         if (prefix_stack%size > 0) then
             if (prefix_stack%values(prefix_stack%size)%kind == PREFIX_MARKER_KIND) then
                 block
@@ -354,13 +355,18 @@ contains
                 end block
                 if (.not. operand_stack_is_empty(operands)) then
                     current_index = operand_stack_pop(operands)
+                    ! Delay an enclosing sign until after any power chain.
+                    ! A sign inside the group has already been reduced.
+                    if (prefix_stack_has_sign(prefix_stack) .and. &
+                        peek_is_power_op(view, parser)) then
+                        current_index = fold_power_after_sign(parser, arena, view, current_index)
+                    end if
                     current_index = apply_prefix_stack(arena, prefix_stack, &
                         current_index)
                     call operand_stack_push(operands, current_index)
                 end if
             end if
         end if
-        token = view_consume_token(view, parser)
         expect_operand = .false.
     end subroutine handle_closing_paren
 
@@ -700,7 +706,17 @@ contains
         expr_index = parse_range(parser, arena)
     end function parse_expression
 
-    ! Parse logical EQV/NEQV operators (lowest precedence)
+    ! A full assignment RHS includes defined binary operators but excludes
+    ! a second assignment operator and ungrouped range delimiters.
+    recursive function parse_assignment_rhs(parser, arena) result(expr_index)
+        type(parser_state_t), intent(inout) :: parser
+        type(ast_arena_t), intent(inout) :: arena
+        integer :: expr_index
+
+        expr_index = parse_expression_with_precedence(parser, arena, PREC_DEFINED_BINARY)
+    end function parse_assignment_rhs
+
+    ! Parse logical EQV/NEQV operators.
     recursive function parse_logical_eqv(parser, arena) result(expr_index)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena

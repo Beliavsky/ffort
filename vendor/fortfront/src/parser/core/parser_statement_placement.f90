@@ -275,7 +275,8 @@ contains
         character(len=:), allocatable, intent(inout) :: error_msg
 
         character(len=:), allocatable :: scope_kind
-        logical :: statement_function
+        logical :: statement_function, else_where
+        integer :: k
 
         scope_kind = current_kind(stack, depth)
 
@@ -306,7 +307,19 @@ contains
             end if
         end if
         if (word == "else" .or. word == "elseif") then
-            if (scope_kind /= "if") then
+            else_where = .false.
+            if (word == "else") then
+                k = placement_next_significant(tokens, j + 1)
+                if (k > 0) then
+                    else_where = tokens(k)%kind == TK_KEYWORD .and. to_lower(tokens(k)%text) == "where"
+                end if
+            end if
+            if (else_where) then
+                if (scope_kind /= "where") then
+                    error_msg = placement_diagnostic("Unexpected ELSE WHERE statement", tokens(j))
+                    return
+                end if
+            else if (scope_kind /= "if") then
                 error_msg = placement_diagnostic( &
                     "Unexpected ELSE statement", tokens(j))
                 return
@@ -474,7 +487,11 @@ contains
             return
         end if
         if (opens_named_construct(tokens, j, word)) then
-            call push_scope(stack, depth, "construct", .false.)
+            if (word == "where") then
+                call push_scope(stack, depth, "where", .false.)
+            else
+                call push_scope(stack, depth, "construct", .false.)
+            end if
             return
         end if
 

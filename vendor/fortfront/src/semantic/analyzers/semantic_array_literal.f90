@@ -5,10 +5,11 @@ module semantic_array_literal
         TVAR, TINT, TREAL, TCHAR, TLOGICAL, TCOMPLEX, &
         TDOUBLE, TFUN, TARRAY
     use ast_arena_modern, only: ast_arena_t
-    use ast_nodes_core, only: array_literal_node
+    use ast_nodes_core, only: array_literal_node, call_or_subscript_node, assignment_node, identifier_node
     use ast_nodes_loops, only: do_loop_node
     use string_utils_mod, only: to_lower
     use semantic_type_operations, only: get_common_type
+    use semantic_input_mode, only: INPUT_MODE_STANDARD
     use standardizer_types, only: calculate_loop_size
     implicit none
 
@@ -57,12 +58,13 @@ contains
         end do
     end function check_for_dynamic_implied_do
 
-    function infer_array_literal_type(arena, array_lit, get_type_fn) &
+    function infer_array_literal_type(arena, array_lit, get_type_fn, input_mode) &
             result(typ)
         type(ast_arena_t), intent(inout) :: arena
         type(array_literal_node), intent(in) :: array_lit
         procedure(get_type_lookup_array_lit) :: get_type_fn
         type(mono_type_t) :: typ
+        integer, intent(in), optional :: input_mode
         type(mono_type_t) :: explicit_type
         type(mono_type_t) :: first_type
         type(mono_type_t) :: promoted_type
@@ -76,13 +78,23 @@ contains
 
         explicit_type = parse_explicit_element_type(array_lit)
 
-        if (.not. allocated(array_lit%element_indices) .or. &
-            size(array_lit%element_indices) == 0) then
+        if (.not. allocated(array_lit%element_indices)) then
+            typ = build_empty_array_type(explicit_type)
+            return
+        end if
+        if (size(array_lit%element_indices) == 0) then
             typ = build_empty_array_type(explicit_type)
             return
         end if
 
         elem_count = size(array_lit%element_indices)
+
+        if (present(input_mode)) then
+            if (input_mode == INPUT_MODE_STANDARD) then
+                typ = infer_standard_constructor(arena, array_lit, get_type_fn, explicit_type)
+                return
+            end if
+        end if
 
         if (has_implied_do_item(arena, array_lit)) then
             typ = infer_expanded_constructor_type(arena, array_lit, &
@@ -109,6 +121,165 @@ contains
             max_char_len, first_array_size, &
             has_dynamic_implied_do)
     end function infer_array_literal_type
+
+    function infer_standard_constructor(arena, array_lit, get_type_fn, explicit_type) result(typ)
+        type(ast_arena_t), intent(inout) :: arena
+        type(array_literal_node), intent(in) :: array_lit
+        procedure(get_type_lookup_array_lit) :: get_type_fn
+        type(mono_type_t), intent(in) :: explicit_type
+        type(mono_type_t) :: typ, item, scalar, common
+        integer :: i, depth, amount, total, shape_length, factor
+        logical :: known
+        typ%kind = 0
+        if (.not. allocated(array_lit%element_indices)) return
+        if (lbound(array_lit%element_indices,1) /= 1) return
+        do i = 1, size(array_lit%element_indices)
+            if (.not. arena%has_node_at(array_lit%element_indices(i))) return
+        end do
+        if (has_implied_do_item(arena, array_lit)) then
+            typ = infer_expanded_constructor_type(arena, array_lit, get_type_fn, explicit_type)
+            return
+        end if
+        total = 0
+        known = .true.
+        common%kind = 0
+        do i = 1, size(array_lit%element_indices)
+            item = get_type_fn(arena, array_lit%element_indices(i))
+            call item%sync_from_arena()
+            scalar = item
+            amount = 1
+            shape_length = -1
+            if (item%kind == TARRAY .and. item%get_args_count() == 1) then
+                scalar = item%get_arg(1)
+                call scalar%sync_from_arena()
+                if (scalar%kind == TINT) &
+                    shape_length = known_shape_item_length(arena, array_lit%element_indices(i))
+                scalar = item
+            end if
+            do depth = 1, 16
+                if (scalar%kind /= TARRAY) exit
+                factor = scalar%size
+                if (depth == 1 .and. shape_length >= 0) factor = shape_length
+                if (factor < 0) then
+                    known = .false.
+                else if (factor == 0) then
+                    amount = 0
+                else if (amount > huge(total) / factor) then
+                    known = .false.
+                else
+                    amount = amount * factor
+                end if
+                if (.not. scalar%has_args()) exit
+                scalar = scalar%get_arg(1)
+                call scalar%sync_from_arena()
+            end do
+            if (scalar%kind == TARRAY) then
+                typ%kind = 0
+                return
+            end if
+            if (common%kind == 0) then
+                common = scalar
+            else
+                common = get_common_type(common, scalar)
+            end if
+            if (amount > huge(total) - total) known = .false.
+            if (known) total = total + amount
+        end do
+        if (explicit_type%kind > 0) common = explicit_type
+        if (common%kind == 0) common = create_mono_type(TINT)
+        if (.not. known) total = -1
+        typ = create_mono_type(TARRAY, args=[common], array_size=total)
+    end function infer_standard_constructor
+
+    integer function known_shape_item_length(arena, index) result(length)
+        ! STANDARD constructor flattening needs SHAPE's vector length, not
+        ! its elements. Read already available type metadata only: never run
+        ! the argument or recursively resolve an expression graph here.
+        type(ast_arena_t), intent(in) :: arena
+        integer, intent(in) :: index
+        type(mono_type_t) :: source_type
+        integer :: i, actual, slot, slots(2), rank, depth
+        logical :: named
+        length = -1
+        if (.not. arena%has_node_at(index)) return
+        select type (node => arena%entries(index)%node)
+        type is (call_or_subscript_node)
+            if (.not. allocated(node%name)) return
+            if (to_lower(node%name) /= 'shape') return
+            if (.not. node%is_intrinsic .or. node%is_array_access) return
+            if (.not. allocated(node%arg_indices)) return
+            if (lbound(node%arg_indices,1) /= 1) return
+            if (size(node%arg_indices) < 1 .or. size(node%arg_indices) > 2) return
+            slots = 0
+            named = .false.
+            do i = 1, size(node%arg_indices)
+                actual = node%arg_indices(i)
+                if (.not. arena%has_node_at(actual)) return
+                slot = i
+                select type (arg => arena%entries(actual)%node)
+                type is (assignment_node)
+                    if (.not. arg%is_keyword_argument .or. arg%is_walrus) return
+                    if (allocated(arg%operator)) then
+                        if (arg%operator /= '=') return
+                    end if
+                    named = .true.
+                    if (.not. arena%has_node_at(arg%target_index)) return
+                    select type (key => arena%entries(arg%target_index)%node)
+                    type is (identifier_node)
+                        if (.not. allocated(key%name)) return
+                        select case (to_lower(key%name))
+                        case ('source'); slot = 1
+                        case ('kind'); slot = 2
+                        case default; return
+                        end select
+                    class default
+                        return
+                    end select
+                    actual = arg%value_index
+                class default
+                    if (named) return
+                end select
+                if (.not. arena%has_node_at(actual) .or. actual == index) return
+                if (slots(slot) /= 0) return
+                slots(slot) = actual
+            end do
+            if (slots(1) == 0) return
+            if (slots(2) /= 0) then
+                if (arena%entries(slots(2))%node%resolved_type_found) then
+                    if (arena%entries(slots(2))%node%resolved_type_kind /= TINT .or. &
+                        arena%entries(slots(2))%node%resolved_rank /= 0) return
+                else
+                    source_type = arena%entries(slots(2))%node%inferred_type
+                    call source_type%sync_from_arena()
+                    if (source_type%kind /= TINT) return
+                end if
+            end if
+            if (arena%entries(slots(1))%node%resolved_type_found) then
+                select case (arena%entries(slots(1))%node%resolved_type_kind)
+                case (TINT, TREAL, TDOUBLE, TLOGICAL, TCHAR, TCOMPLEX)
+                    rank = arena%entries(slots(1))%node%resolved_rank
+                    if (rank >= 0 .and. rank <= 15) length = rank
+                end select
+                return
+            end if
+            source_type = arena%entries(slots(1))%node%inferred_type
+            call source_type%sync_from_arena()
+            rank = 0
+            do depth = 1, 16
+                if (source_type%kind /= TARRAY) exit
+                rank = rank + 1
+                if (source_type%get_args_count() /= 1) return
+                source_type = source_type%get_arg(1)
+                call source_type%sync_from_arena()
+            end do
+            if (rank > 15 .or. source_type%kind == TARRAY) return
+            select case (source_type%kind)
+            case (TINT, TREAL, TDOUBLE, TLOGICAL, TCHAR, TCOMPLEX)
+                length = rank
+            end select
+        end select
+    end function known_shape_item_length
+
 
     logical function has_implied_do_item(arena, array_lit) result(found)
         type(ast_arena_t), intent(in) :: arena

@@ -139,8 +139,24 @@ contains
         ! otherwise still carry default REAL here, before final annotation.
         resolved = resolve_expression_type(arena, expr_index)
         if (resolved%found .and. resolved%rank >= 0) then
+            ! COUNT has authoritative resolved DIM rank; its provisional
+            ! inferred INTEGER type can still be scalar before annotation.
+            select type(count_node=>arena%entries(expr_index)%node)
+            type is(call_or_subscript_node)
+                if(allocated(count_node%name))then
+                    if(to_lower(count_node%name)=='count'.and.count_node%is_intrinsic.and. &
+                       .not.count_node%is_array_access.and.resolved%type_kind==TINT.and. &
+                       resolved%rank<=2)then
+                        typ=create_mono_type(TINT)
+                        do i=1,resolved%rank
+                            typ=create_mono_type(TARRAY,args=[typ])
+                        end do
+                        return
+                    end if
+                end if
+            end select
             select case (resolved%type_kind)
-            case (TREAL, TLOGICAL, TCHAR)
+            case (TREAL, TLOGICAL, TCHAR, TCOMPLEX)
                 typ = create_mono_type(resolved%type_kind)
                 if (resolved%type_kind == TREAL .and. resolved%kind_value == 8) &
                     typ = create_mono_type(TDOUBLE)

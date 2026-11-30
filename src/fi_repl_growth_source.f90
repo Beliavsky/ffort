@@ -1,10 +1,10 @@
 ! SPDX-License-Identifier: MIT
-! Conservative physical-boundary proof for one-line retained scalar declarations.
+! Conservative physical-boundary proof for one-line retained declarations.
 module fi_repl_growth_source
     use fi_ir,only:program_t,diagnostic_t
     implicit none
     private
-    public::stage_scalar_declaration,plain_scalar_declaration
+    public::stage_scalar_declaration
 contains
     logical function space(c)
         character,intent(in)::c
@@ -39,16 +39,28 @@ contains
             k=iachar(name(j:j));if(k>=65.and.k<=90)name(j:j)=achar(k+32)
         end do
     end function
-    logical function plain_scalar_declaration(line) result(ok)
+    logical function growth_declaration(line) result(ok)
         character(*),intent(in)::line
         character(:),allocatable::typ,name
-        integer::pos,start
+        integer::pos,start,depth
+        logical::parameter_decl
         ok=.false.;pos=1;typ=word(line,pos)
         if(typ/='integer'.and.typ/='real'.and.typ/='logical')return
         do while(pos<=len(line))
             if(.not.space(line(pos:pos)))exit
             pos=pos+1
         end do
+        parameter_decl=.false.
+        if(pos>len(line))return
+        if(line(pos:pos)==',')then
+            pos=pos+1
+            if(word(line,pos)/='parameter')return
+            parameter_decl=.true.
+            do while(pos<=len(line))
+                if(.not.space(line(pos:pos)))exit
+                pos=pos+1
+            end do
+        end if
         if(pos+1>len(line))return
         if(line(pos:pos+1)/='::')return
         pos=pos+2
@@ -58,7 +70,7 @@ contains
         end do
         if(pos>len(line))return
         if(.not.letter(line(pos:pos)))return
-        start=pos;name=word(line,pos)
+        name=word(line,pos)
         if(len(name)<1.or.len(name)>63)return
         ! Avoid names the REPL would classify as statements rather than queries.
         select case(name)
@@ -75,10 +87,40 @@ contains
             if(.not.space(line(pos:pos)))exit
             pos=pos+1
         end do
-        if(pos<=len(line))then
-            if(line(pos:pos)/='!')return
+        if(parameter_decl)then
+            if(pos>=len(line))return
+            if(line(pos:pos)/='=')return
+            ! The compiler and retained-program validator check the initializer,
+            ! declaration count and type. Here prove only the physical boundary.
+            ok=complete_spec_line(line)
+        else
+            if(pos<=len(line))then
+                if(line(pos:pos)=='(')then
+                    ! Recognize one parenthesized shape, with no other entity or
+                    ! initializer. The frontend and IR validate the bound(s).
+                    start=pos+1;depth=1;pos=start
+                    do while(pos<=len(line))
+                        select case(line(pos:pos))
+                        case('(');depth=depth+1
+                        case(')');depth=depth-1
+                        case('!','&',';',"'",'"');return
+                        end select
+                        if(depth==0)exit
+                        pos=pos+1
+                    end do
+                    if(depth/=0.or.pos==start)return
+                    pos=pos+1
+                    do while(pos<=len(line))
+                        if(.not.space(line(pos:pos)))exit
+                        pos=pos+1
+                    end do
+                end if
+                if(pos<=len(line))then
+                    if(line(pos:pos)/='!')return
+                end if
+            end if
+            ok=.true.
         end if
-        ok=.true.
     end function
     logical function complete_spec_line(line) result(ok)
         character(*),intent(in)::line
@@ -116,7 +158,7 @@ contains
             return
         end if
         select case(first)
-        case('integer','real','logical','character','double','implicit')
+        case('integer','real','logical','character','complex','double','implicit')
             ok=.true.
         end select
     end function
@@ -127,11 +169,12 @@ contains
         character(:),allocatable,intent(out)::staged
         integer,intent(out)::insertion_line
         type(diagnostic_t),intent(inout)::diag
-        integer::count,j,boundary,start,finish,body_line,at,ios
+        integer::count,j,boundary,start,finish,body_line,at,ios,initializers
         insertion_line=0
         if(diag%code/=0)return
-        if(.not.plain_scalar_declaration(line))then
-            call fail('growth requires one plain default INTEGER/REAL/LOGICAL :: fresh_name line');return
+        if(.not.growth_declaration(line))then
+            call fail('growth requires one default INTEGER/REAL/LOGICAL scalar, fixed rank-one array, '// &
+                      'or named constant declaration on one line');return
         end if
         if(index(line,achar(10))/=0.or.index(line,achar(13))/=0.or.index(line,achar(0))/=0)then
             call fail('declaration growth requires one physical line');return
@@ -149,7 +192,13 @@ contains
             call fail('source buffer limit exceeded; declaration discarded');return
         end if
         boundary=header_lines+count+1
-        do j=1,prog%nc
+        ! The admitted IR places declaration initializers in a synthetic
+        ! assignment prefix. Those instructions do not end the specification part.
+        initializers=0
+        do j=1,prog%ns
+            if(.not.prog%symbols(j)%is_parameter.and.prog%symbols(j)%initializer_expr/=0)initializers=initializers+1
+        end do
+        do j=initializers+1,prog%nc
             if(prog%code(j)%line<header_lines+1.or.prog%code(j)%line>header_lines+count)then
                 call fail('cannot prove executable source boundary');return
             end if

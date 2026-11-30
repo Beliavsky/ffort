@@ -14,8 +14,9 @@ module frontend_compiler_type_queries
     use ast_nodes_procedure, only: function_def_node
     use frontend_compiler_resolution, only: declaration_binding_t, &
         resolve_name_at_node, resolve_identifier_binding, BINDING_DERIVED_TYPE, &
+        declared_function_result_name, &
         resolve_name_in_scope, find_enclosing_scope, find_host_scope, BINDING_FUNCTION, BINDING_GENERIC_INTERFACE, &
-        get_scope_statement_indices, BINDING_INTRINSIC_ARRAY
+        get_scope_statement_indices, BINDING_INTRINSIC_ARRAY, BINDING_INTRINSIC_PROCEDURE, BINDING_INTRINSIC_SCALAR
     use string_utils_mod, only: to_lower
     use type_system_unified, only: mono_type_t, create_mono_type, TINT, TREAL, TCHAR, &
         TLOGICAL, TARRAY, TCOMPLEX, TDOUBLE, TDERIVED
@@ -24,6 +25,7 @@ module frontend_compiler_type_queries
     use standardizer_parameter, only: get_standardizer_input_mode
     implicit none
     private
+    public :: count_mask_rank
 
     type, public :: resolved_type_query_t
         logical :: found = .false.
@@ -40,6 +42,7 @@ module frontend_compiler_type_queries
     public :: query_resolved_type, resolve_expression_type
     ! Shared by strict argument checking before expression annotation runs.
     public :: resolve_kind_selector, resolve_kind_expression
+    public :: resolve_declared_implicit_real_kind
 
 contains
 
@@ -202,6 +205,7 @@ contains
                 select case (base)
                 case ("integer"); element_type = TINT
                 case ("real"); element_type = TREAL
+                case ("complex"); element_type = TCOMPLEX
                 case ("logical"); element_type = TLOGICAL
                 case default; return
                 end select
@@ -318,18 +322,20 @@ contains
         logical, intent(inout) :: visiting(:)
         integer :: real_kind, imag_kind
 
-        real_kind = 0
-        imag_kind = 0
+        real_kind = 4
+        imag_kind = 4
         if (node%real_index > 0) then
             call resolve_node_metadata(arena, node%real_index, visiting)
             if (arena%has_node_at(node%real_index)) then
-                real_kind = arena%entries(node%real_index)%node%resolved_kind_value
+                if(arena%entries(node%real_index)%node%resolved_type_kind==TREAL) &
+                    real_kind = arena%entries(node%real_index)%node%resolved_kind_value
             end if
         end if
         if (node%imag_index > 0) then
             call resolve_node_metadata(arena, node%imag_index, visiting)
             if (arena%has_node_at(node%imag_index)) then
-                imag_kind = arena%entries(node%imag_index)%node%resolved_kind_value
+                if(arena%entries(node%imag_index)%node%resolved_type_kind==TREAL) &
+                    imag_kind = arena%entries(node%imag_index)%node%resolved_kind_value
             end if
         end if
         call set_intrinsic_metadata(node, TCOMPLEX, max(real_kind, imag_kind), 0)
@@ -405,6 +411,10 @@ contains
 
         call resolve_identifier_binding(arena, node_index, binding, error_msg)
         if (binding%found) then
+            if (binding%binding_kind == BINDING_INTRINSIC_SCALAR) then
+                call set_intrinsic_metadata(node, TINT, 4, 0)
+                return
+            end if
             if (binding%binding_kind == BINDING_INTRINSIC_ARRAY) then
                 call set_intrinsic_metadata(node, TINT, 4, 1)
                 return
@@ -543,7 +553,7 @@ contains
         node%resolved_rank = rank
     end subroutine resolve_array_slice
 
-    subroutine resolve_call_or_subscript(arena, node_index, node, visiting)
+    recursive subroutine resolve_call_or_subscript(arena, node_index, node, visiting)
         type(ast_arena_t), intent(inout) :: arena
         integer, intent(in) :: node_index
         type(call_or_subscript_node), intent(inout) :: node
@@ -558,8 +568,37 @@ contains
             return
         end if
 
+        ! An indexed component is qualified by its record owner; its name
+        ! must not be looked up as a free array/procedure in the current
+        ! scope. Recover only a declared intrinsic scalar component element.
+        if (arena%has_node_at(node%base_expr_index)) then
+            select type (member => arena%entries(node%base_expr_index)%node)
+            type is (component_access_node)
+                if (allocated(member%component_name)) then
+                    if (to_lower(member%component_name) == to_lower(node%name)) then
+                        call resolve_node_metadata(arena, node%base_expr_index, visiting)
+                        if (member%resolved_type_found .and. member%resolved_rank > 0) then
+                            call resolve_intrinsic_component_element(arena, node, member, visiting)
+                            if (node%resolved_type_found) return
+                        end if
+                    end if
+                end if
+            end select
+        end if
+
         call resolve_name_at_node(arena, node_index, node%name, binding, error_msg)
         if (binding%found) then
+            if (binding%binding_kind == BINDING_INTRINSIC_PROCEDURE) then
+                if (.not. allocated(node%arg_indices)) return
+                if (size(node%arg_indices) /= 1) return
+                arg_index = node%arg_indices(1)
+                if (.not. arena%has_node_at(arg_index)) return
+                call resolve_node_metadata(arena, arg_index, visiting)
+                node%is_intrinsic = .true.
+                node%is_array_access = .false.
+                call set_intrinsic_metadata(node, TLOGICAL, 4, 0)
+                return
+            end if
             if (binding%binding_kind == BINDING_INTRINSIC_ARRAY) then
                 ! A rank-one intrinsic-module constant is data, never a
                 ! procedure. Preserve rank only for a triplet/vector subscript.
@@ -664,6 +703,32 @@ contains
         end if
         call resolve_from_inferred_type(node)
     end subroutine resolve_call_or_subscript
+
+    recursive subroutine resolve_intrinsic_component_element(arena, node, member, visiting)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(inout) :: node
+        type(component_access_node), intent(in) :: member
+        logical, intent(inout) :: visiting(:)
+        integer :: i, arg
+
+        if (.not. allocated(node%arg_indices)) return
+        if (size(node%arg_indices) /= member%resolved_rank) return
+        select case (member%resolved_type_kind)
+        case (TINT, TREAL, TLOGICAL, TCHAR, TCOMPLEX)
+        case default
+            return
+        end select
+        do i = 1, size(node%arg_indices)
+            arg = node%arg_indices(i)
+            if (.not. arena%has_node_at(arg)) return
+            call resolve_node_metadata(arena, arg, visiting)
+            associate (subscript => arena%entries(arg)%node)
+                if (.not. subscript%resolved_type_found) return
+                if (subscript%resolved_type_kind /= TINT .or. subscript%resolved_rank /= 0) return
+            end associate
+        end do
+        call set_intrinsic_metadata(node, member%resolved_type_kind, member%resolved_kind_value, 0)
+    end subroutine resolve_intrinsic_component_element
 
     recursive subroutine resolve_defined_operator_result(arena, node_index, node, visiting)
         type(ast_arena_t), intent(inout) :: arena
@@ -866,12 +931,18 @@ contains
             ! A function generic extends the intrinsic only when none of its
             ! source specifics match. Do not turn a declared specific or an
             ! ambiguous call into an intrinsic based on its spelling alone.
-            if (to_lower(node%name) == "repeat") then
+            select case (to_lower(node%name))
+            case ("repeat")
                 if (matches_intrinsic_repeat(arena, node, visiting)) then
                     node%is_intrinsic = .true.
                     call resolve_intrinsic_call(arena, node, visiting)
                 end if
-            end if
+            case ("int", "max", "minval", "maxval")
+                if (matches_positional_extended_intrinsic(arena,node,visiting)) then
+                    node%is_intrinsic = .true.
+                    call resolve_intrinsic_call(arena, node, visiting)
+                end if
+            end select
             return
         end if
         call resolve_node_metadata(arena, winner, visiting)
@@ -889,6 +960,49 @@ contains
             end if
         end if
     end subroutine resolve_named_generic_result
+
+    recursive logical function matches_positional_extended_intrinsic(arena,node,visiting) result(matches)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(in) :: node
+        logical, intent(inout) :: visiting(:)
+        integer :: n,j,a,types(16),ranks(16),kinds(16)
+        matches=.false.
+        if (.not.allocated(node%arg_indices)) return
+        n=size(node%arg_indices)
+        if (n<1.or.n>16) return
+        do j=1,n
+            a=node%arg_indices(j)
+            if (.not.arena%has_node_at(a)) return
+            select type(arg=>arena%entries(a)%node)
+            type is(assignment_node)
+                return
+            end select
+            call resolve_node_metadata(arena,a,visiting)
+            if (.not.arena%entries(a)%node%resolved_type_found) return
+            types(j)=arena%entries(a)%node%resolved_type_kind
+            ranks(j)=arena%entries(a)%node%resolved_rank
+            kinds(j)=arena%entries(a)%node%resolved_kind_value
+        end do
+        select case(to_lower(node%name))
+        case("int")
+            if(n>2) return
+            if(types(1)/=TINT.and.types(1)/=TREAL.and.types(1)/=TCOMPLEX) return
+            if(n==2)then
+                if(types(2)/=TINT.or.ranks(2)/=0) return
+            end if
+        case("max")
+            if(n<2.or.(types(1)/=TINT.and.types(1)/=TREAL.and.types(1)/=TCHAR)) return
+            if(any(types(1:n)/=types(1)).or.any(kinds(1:n)/=kinds(1))) return
+        case("minval","maxval")
+            if(n>3.or.ranks(1)<1.or.(types(1)/=TINT.and.types(1)/=TREAL)) return
+            if(n==2)then
+                if(types(2)/=TLOGICAL.and.(types(2)/=TINT.or.ranks(2)/=0)) return
+            else if(n==3)then
+                if(types(2)/=TINT.or.ranks(2)/=0.or.types(3)/=TLOGICAL) return
+            end if
+        end select
+        matches=.true.
+    end function matches_positional_extended_intrinsic
 
     recursive logical function matches_intrinsic_repeat(arena, node, visiting) result(matches)
         type(ast_arena_t), intent(inout) :: arena
@@ -1066,22 +1180,27 @@ contains
         end do
     end subroutine match_named_generic_candidate
 
-    subroutine resolve_intrinsic_call(arena, node, visiting)
+    recursive subroutine resolve_intrinsic_call(arena, node, visiting)
         type(ast_arena_t), intent(inout) :: arena
         type(call_or_subscript_node), intent(inout) :: node
         logical, intent(inout) :: visiting(:)
         character(len=:), allocatable :: name
         integer :: kind_value, result_type, result_rank, i, argument_index
+        logical :: complex_matrix_found
 
         name = to_lower(trim(node%name))
+        if(name=="matmul".or.name=="dot_product")then
+            call resolve_complex_matrix_metadata(arena,node,visiting,complex_matrix_found)
+            if(complex_matrix_found)return
+        end if
         result_type = inferred_base_kind(node%inferred_type, result_rank)
         result_type = normalize_type_kind(result_type)
 
         ! These elemental intrinsics preserve the conforming actual shape.
         ! Reductions, transformations and inquiries keep their separate rules.
         select case (name)
-        case ("iand", "ior", "ieor", "not", "btest", "leadz", "trailz", "maskl", "maskr", "shiftr", "lge", "lgt", "lle", "llt", "acosd", "asind", "sind", "cosd", "rrspacing", "asin", "atan", "atan2", "acos", "dprod", "tand", "aint", "anint", "asinh", "acosh", "fraction", "exponent", "set_exponent", "iachar", "real", "int", "nint", "floor", "ceiling", "dble", "merge", "logical", "cmplx", "aimag", "abs", &
-              "exp", "log", "log10", "log_gamma", "dim", "sign", "spacing", "nearest", "isnan", "erfc_scaled", "erf", "bessel_j0", "bessel_j1", "bessel_jn", "bessel_y0", "bessel_y1", "bessel_yn", "sqrt", "erfc", "sinh", "cosh", "tanh", "min", "max", "char", "achar", "index", "scan", "verify", "len_trim", "adjustl", "adjustr")
+        case ("iand", "ior", "ieor", "not", "btest", "leadz", "trailz", "popcnt", "poppar", "maskl", "maskr", "shiftr", "shiftl", "shifta", "ishft", "ishftc", "dshiftl", "dshiftr", "ibset", "ibclr", "ibits", "bge", "bgt", "ble", "blt", "lge", "lgt", "lle", "llt", "atand", "atan2d", "atanpi", "atan2pi", "sinpi", "cospi", "asinpi", "acospi", "acosd", "asind", "sind", "cosd", "rrspacing", "asin", "atan", "atan2", "acos", "dprod", "tand", "aint", "anint", "asinh", "acosh", "fraction", "exponent", "set_exponent", "scale", "iachar", "ichar", "real", "int", "nint", "floor", "ceiling", "dble", "merge", "logical", "cmplx", "aimag", "conjg", "abs", "sin", "cos", "tan", &
+              "exp", "log", "log10", "atanh", "gamma", "log_gamma", "dim", "sign", "spacing", "nearest", "isnan", "erfc_scaled", "erf", "bessel_j0", "bessel_j1", "bessel_jn", "bessel_y0", "bessel_y1", "bessel_yn", "sqrt", "erfc", "sinh", "cosh", "tanh", "min", "max", "char", "achar", "index", "scan", "verify", "len_trim", "adjustl", "adjustr")
             result_rank = 0
             if (allocated(node%arg_indices)) then
                 do i = 1, size(node%arg_indices)
@@ -1103,43 +1222,62 @@ contains
             kind_value = intrinsic_kind_argument(arena,node,name)
             if(kind_value<=0)kind_value=4
             call set_intrinsic_metadata(node,TINT,kind_value,result_rank)
-        case ("shiftr")
+        case ("shiftr", "shiftl", "shifta", "ishft", "ishftc", "ibset", "ibclr", "ibits")
             call bit_i_argument_kind(arena,node,visiting,kind_value)
             if(kind_value>0)call set_intrinsic_metadata(node,TINT,kind_value,result_rank)
-        case ("leadz", "trailz")
+        case ("leadz", "trailz", "popcnt", "poppar")
             call set_intrinsic_metadata(node,TINT,4,result_rank)
-        case ("btest")
+        case ("btest", "bge", "bgt", "ble", "blt")
             call set_intrinsic_metadata(node,TLOGICAL,4,result_rank)
         case ("lge", "lgt", "lle", "llt")
             call set_intrinsic_metadata(node,TLOGICAL,4,result_rank)
         case ("associated")
             call set_intrinsic_metadata(node,TLOGICAL,4,0)
-        case ("index", "scan", "verify", "len_trim", "iachar")
+        case ("index", "scan", "verify", "len_trim", "iachar", "ichar")
             kind_value = intrinsic_kind_argument(arena, node, name)
             if (kind_value <= 0) kind_value = 4
             call set_intrinsic_metadata(node, TINT, kind_value, result_rank)
+        case ("len")
+            ! LEN returns scalar INTEGER, not CHARACTER's kind parameter.
+            kind_value = intrinsic_kind_argument(arena, node, name)
+            if (kind_value <= 0) kind_value = 4
+            call set_intrinsic_metadata(node, TINT, kind_value, 0)
+        case ("pack")
+            call resolve_pack_metadata(arena, node, visiting)
+        case ("unpack")
+            call resolve_unpack_metadata(arena, node, visiting)
         case ("transpose")
             call resolve_transpose_metadata(arena, node, visiting)
+        case ("spread")
+            call resolve_spread_metadata(arena, node, visiting)
         case ("cshift", "eoshift")
             call resolve_cshift_metadata(arena, node, visiting)
         case ("lbound", "ubound")
             call resolve_bounds_inquiry_metadata(arena,node,visiting)
+        case ("size")
+            call resolve_size_metadata(arena, node, visiting)
         case ("shape")
             kind_value = intrinsic_kind_argument(arena, node, name)
             if (kind_value <= 0) kind_value = 4
             call set_intrinsic_metadata(node, TINT, kind_value, 1)
         case ("exponent")
             call set_intrinsic_metadata(node, TINT, 4, result_rank)
-        case ("fraction", "set_exponent")
+        case ("fraction", "set_exponent", "scale")
             call decomposition_x_metadata(arena,node,visiting,kind_value)
             if(kind_value>0)call set_intrinsic_metadata(node,TREAL,kind_value,result_rank)
         case ("aint", "anint")
             call resolve_real_round_metadata(arena,node,visiting)
         case ("dprod")
             call set_intrinsic_metadata(node,TREAL,8,result_rank)
-        case ("acosd", "asind", "sind", "cosd", "rrspacing", "asin", "atan", "atan2", "acos", "tand", "asinh", "acosh")
+        case ("atand", "atan2d", "atanpi", "atan2pi", "sinpi", "cospi", "asinpi", "acospi", "acosd", "asind", "sind", "cosd", "rrspacing", "asin", "atan", "atan2", "acos", "tand", "asinh", "acosh")
             call first_intrinsic_argument_metadata(arena,node,visiting,result_type,kind_value)
-            if(kind_value>0)call set_intrinsic_metadata(node,TREAL,kind_value,result_rank)
+            if(kind_value>0)then
+                if(result_type==TCOMPLEX)then
+                    call set_intrinsic_metadata(node,TCOMPLEX,kind_value,result_rank)
+                else
+                    call set_intrinsic_metadata(node,TREAL,kind_value,result_rank)
+                end if
+            end if
         case ("erf", "bessel_j0", "bessel_j1", "bessel_jn", "bessel_y0", "bessel_y1", "bessel_yn")
             call erf_bessel_x_metadata(arena,node,visiting,name,result_type,kind_value)
             if (result_type > 0 .and. kind_value > 0) &
@@ -1179,7 +1317,7 @@ contains
             call set_intrinsic_metadata(node, result_type, kind_value, result_rank)
         case ("spacing", "nearest")
             call resolve_spacing_nearest_metadata(arena,node,visiting,result_rank)
-        case ("exp", "log", "log10", "log_gamma", "dim", "sign", "sqrt", "erfc", "sinh", "cosh", "tanh", "min", "max")
+        case ("conjg", "sin", "cos", "tan", "exp", "log", "log10", "atanh", "gamma", "log_gamma", "dim", "sign", "sqrt", "erfc", "sinh", "cosh", "tanh", "min", "max")
             call first_intrinsic_argument_metadata(arena, node, visiting, &
                 result_type, kind_value)
             if (result_type > 0 .and. kind_value > 0) &
@@ -1188,14 +1326,23 @@ contains
             call set_intrinsic_metadata(node, TREAL, 8, result_rank)
         case ("merge")
             call resolve_merge_metadata(arena, node, visiting, result_rank)
-        case ("norm2", "sum", "product", "minval", "maxval", "all", "any", "count", "parity", "minloc", "maxloc", "findloc")
+        case ("iall", "iany", "iparity", "norm2", "sum", "product", "minval", "maxval", "all", "any", "count", "parity", "minloc", "maxloc", "findloc")
             call resolve_reduction_metadata(arena, node, visiting)
         case ("epsilon", "tiny", "huge")
             call first_intrinsic_argument_metadata(arena, node, visiting, &
                 result_type, kind_value)
             if (result_type > 0 .and. kind_value > 0) &
                 call set_intrinsic_metadata(node, result_type, kind_value, 0)
-        case ("kind", "selected_int_kind", "selected_real_kind", "digits", "radix", "minexponent", "maxexponent")
+        case ("reshape")
+            call reshape_source_metadata(arena,node,visiting,result_type,kind_value,result_rank)
+            if (result_type > 0 .and. kind_value > 0 .and. result_rank>0) &
+                call set_intrinsic_metadata(node,result_type,kind_value,result_rank)
+        case ("storage_size")
+            kind_value=intrinsic_kind_argument(arena,node,name)
+            if(kind_value<=0)kind_value=4
+            call set_intrinsic_metadata(node,TINT,kind_value,0)
+        case ("kind", "selected_char_kind", "selected_int_kind", "selected_real_kind", "digits", "radix", &
+              "minexponent", "maxexponent", "precision", "range")
             call set_intrinsic_metadata(node, TINT, 4, 0)
         case ("aimag", "abs")
             call resolve_unary_same_kind_intrinsic(arena, node, visiting, name, &
@@ -1213,6 +1360,212 @@ contains
             end if
         end select
     end subroutine resolve_intrinsic_call
+
+    subroutine resolve_complex_matrix_metadata(arena,node,visiting,handled)
+        type(ast_arena_t),intent(inout)::arena
+        type(call_or_subscript_node),intent(inout)::node
+        logical,intent(inout)::visiting(:)
+        logical,intent(out)::handled
+        integer::i,idx,slot,actuals(2),types(2),kinds(2),ranks(2),kind_value,result_rank
+        logical::named
+        character(:),allocatable::name,key
+        handled=.false.;actuals=0;named=.false.;name=to_lower(node%name)
+        if(.not.allocated(node%arg_indices))return
+        if(size(node%arg_indices)/=2)return
+        do i=1,2
+            idx=node%arg_indices(i);slot=i
+            if(.not.arena%has_node_at(idx))return
+            select type(arg=>arena%entries(idx)%node)
+            type is(assignment_node)
+                named=.true.
+                if(.not.arg%is_keyword_argument.or.arg%is_walrus)return
+                if(.not.arena%has_node_at(arg%target_index))return
+                select type(target=>arena%entries(arg%target_index)%node)
+                type is(identifier_node)
+                    if(.not.allocated(target%name))return
+                    key=to_lower(target%name)
+                    if(name=='matmul')then
+                        if(key=='matrix_a')then
+                            slot=1
+                        else if(key=='matrix_b')then
+                            slot=2
+                        else
+                            return
+                        end if
+                    else
+                        if(key=='vector_a')then
+                            slot=1
+                        else if(key=='vector_b')then
+                            slot=2
+                        else
+                            return
+                        end if
+                    end if
+                class default
+                    return
+                end select
+                idx=arg%value_index
+            class default
+                if(named)return
+            end select
+            if(.not.arena%has_node_at(idx))return
+            if(actuals(slot)/=0)return
+            actuals(slot)=idx
+        end do
+        do i=1,2
+            if(actuals(i)==0)return
+            call resolve_node_metadata(arena,actuals(i),visiting)
+            associate(arg=>arena%entries(actuals(i))%node)
+                if(.not.arg%resolved_type_found)return
+                types(i)=arg%resolved_type_kind;kinds(i)=arg%resolved_kind_value;ranks(i)=arg%resolved_rank
+            end associate
+            if(types(i)/=TINT.and.types(i)/=TREAL.and.types(i)/=TCOMPLEX)return
+            if(ranks(i)<1.or.ranks(i)>2)return
+        end do
+        if(.not.any(types==TCOMPLEX))return
+        if(name=='dot_product')then
+            if(any(ranks/=1))return
+            result_rank=0
+        else
+            if(all(ranks==1))return
+            result_rank=sum(ranks)-2
+        end if
+        kind_value=numeric_result_kind(TCOMPLEX,types(1),kinds(1),types(2),kinds(2))
+        if(kind_value<=0)return
+        call set_intrinsic_metadata(node,TCOMPLEX,kind_value,result_rank)
+        handled=.true.
+    end subroutine resolve_complex_matrix_metadata
+
+    subroutine reshape_source_metadata(arena,node,visiting,result_type,kind_value,result_rank)
+        type(ast_arena_t),intent(inout)::arena
+        type(call_or_subscript_node),intent(in)::node
+        logical,intent(inout)::visiting(:)
+        integer,intent(out)::result_type,kind_value
+        integer,intent(inout)::result_rank
+        integer::j,idx,source,slot,actuals(4),shape_source,rank_hint
+        logical::named
+        result_type=0;kind_value=0;source=0;actuals=0;named=.false.
+        if(.not.allocated(node%arg_indices))return
+        if(lbound(node%arg_indices,1)/=1)return
+        if(size(node%arg_indices)<2.or.size(node%arg_indices)>4)return
+        do j=1,size(node%arg_indices)
+            idx=node%arg_indices(j);slot=j
+            if(.not.arena%has_node_at(idx))return
+            select type(arg=>arena%entries(idx)%node)
+            type is(assignment_node)
+                named=.true.
+                if(.not.arg%is_keyword_argument.or.arg%is_walrus)return
+                if(.not.arena%has_node_at(arg%target_index))return
+                select type(target=>arena%entries(arg%target_index)%node)
+                type is(identifier_node)
+                    if(.not.allocated(target%name))return
+                    select case(to_lower(target%name))
+                    case('source');slot=1
+                    case('shape');slot=2
+                    case('pad');slot=3
+                    case('order');slot=4
+                    case default;return
+                    end select
+                class default
+                    return
+                end select
+                idx=arg%value_index
+            class default
+                if(named)return
+            end select
+            if(.not.arena%has_node_at(idx))return
+            if(actuals(slot)/=0)return
+            actuals(slot)=idx
+        end do
+        if(actuals(1)==0.or.actuals(2)==0)return
+        source=actuals(1)
+        call resolve_node_metadata(arena,source,visiting)
+        result_type=arena%entries(source)%node%resolved_type_kind
+        kind_value=arena%entries(source)%node%resolved_kind_value
+        ! SHAPE returns one integer per dimension of the source. Its own
+        ! rank (one) is not the number of dimensions of the RESHAPE result.
+        select type(shape_call=>arena%entries(actuals(2))%node)
+        type is(call_or_subscript_node)
+            if(.not.shape_call%is_intrinsic.or.shape_call%is_array_access.or..not.allocated(shape_call%name))return
+            if(to_lower(shape_call%name)/='shape'.or..not.allocated(shape_call%arg_indices))return
+            if(size(shape_call%arg_indices)/=1)return
+            shape_source=shape_call%arg_indices(1)
+        class default
+            return
+        end select
+        if(.not.arena%has_node_at(shape_source))return
+        call resolve_node_metadata(arena,shape_source,visiting)
+        rank_hint=arena%entries(shape_source)%node%resolved_rank
+        if(rank_hint>=1.and.rank_hint<=3)result_rank=rank_hint
+    end subroutine reshape_source_metadata
+
+    recursive subroutine resolve_size_metadata(arena, node, visiting)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(inout) :: node
+        logical, intent(inout) :: visiting(:)
+        integer :: i, idx, slot, actuals(3), kind_value
+        logical :: named
+
+        ! SIZE is always scalar INTEGER, including when ARRAY is a procedure
+        ! dummy. Do not depend on context-sensitive inferred expression types.
+        actuals = 0
+        named = .false.
+        if (.not. allocated(node%arg_indices)) return
+        if (lbound(node%arg_indices, 1) /= 1) return
+        if (size(node%arg_indices) < 1 .or. size(node%arg_indices) > 3) return
+        do i = 1, size(node%arg_indices)
+            idx = node%arg_indices(i)
+            slot = i
+            if (.not. arena%has_node_at(idx)) return
+            select type (arg => arena%entries(idx)%node)
+            type is (assignment_node)
+                named = .true.
+                if (.not. arg%is_keyword_argument .or. arg%is_walrus) return
+                if (.not. arena%has_node_at(arg%target_index)) return
+                select type (key => arena%entries(arg%target_index)%node)
+                type is (identifier_node)
+                    if (.not. allocated(key%name)) return
+                    select case (to_lower(key%name))
+                    case ('array')
+                        slot = 1
+                    case ('dim')
+                        slot = 2
+                    case ('kind')
+                        slot = 3
+                    case default
+                        return
+                    end select
+                class default
+                    return
+                end select
+                idx = arg%value_index
+            class default
+                if (named) return
+            end select
+            if (.not. arena%has_node_at(idx)) return
+            if (actuals(slot) /= 0) return
+            actuals(slot) = idx
+            call resolve_node_metadata(arena, idx, visiting)
+        end do
+        if (actuals(1) == 0) return
+        idx = actuals(1)
+        if (.not. arena%entries(idx)%node%resolved_type_found) return
+        if (arena%entries(idx)%node%resolved_rank < 1) return
+        do i = 2, 3
+            idx = actuals(i)
+            if (idx == 0) cycle
+            if (.not. arena%entries(idx)%node%resolved_type_found) return
+            if (arena%entries(idx)%node%resolved_type_kind /= TINT) return
+            if (arena%entries(idx)%node%resolved_rank /= 0) return
+        end do
+        kind_value = 4
+        if (actuals(3) > 0) then
+            call evaluate_integer_constant(arena, actuals(3), kind_value, visiting)
+            if (kind_value /= 1 .and. kind_value /= 2 .and. &
+                kind_value /= 4 .and. kind_value /= 8) return
+        end if
+        call set_intrinsic_metadata(node, TINT, kind_value, 0)
+    end subroutine resolve_size_metadata
 
     subroutine resolve_bounds_inquiry_metadata(arena,node,visiting)
         type(ast_arena_t),intent(inout)::arena
@@ -1307,14 +1660,128 @@ contains
         call copy_metadata_from_index(arena, source, node)
     end subroutine resolve_cshift_metadata
 
+    recursive subroutine resolve_spread_metadata(arena, node, visiting)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(inout) :: node
+        logical, intent(inout) :: visiting(:)
+        integer :: i, arg, source
+        source = 0
+        if (.not. allocated(node%arg_indices)) return
+        do i = 1, size(node%arg_indices)
+            arg = node%arg_indices(i)
+            if (.not. arena%has_node_at(arg)) return
+            select type (actual => arena%entries(arg)%node)
+            type is (assignment_node)
+                if (.not. actual%is_keyword_argument) return
+                if (.not. arena%has_node_at(actual%target_index)) return
+                select type (key => arena%entries(actual%target_index)%node)
+                type is (identifier_node)
+                    if (to_lower(key%name) == 'source') source = actual%value_index
+                end select
+            class default
+                if (i == 1) source = arg
+            end select
+        end do
+        if (.not. arena%has_node_at(source)) return
+        call resolve_node_metadata(arena, source, visiting)
+        if (.not. arena%entries(source)%node%resolved_type_found) return
+        call set_intrinsic_metadata(node, arena%entries(source)%node%resolved_type_kind, &
+            arena%entries(source)%node%resolved_kind_value, arena%entries(source)%node%resolved_rank + 1)
+    end subroutine resolve_spread_metadata
+
+    recursive subroutine resolve_unpack_metadata(arena, node, visiting)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(inout) :: node
+        logical, intent(inout) :: visiting(:)
+        integer :: actuals(3), i, arg, slot, vector, mask, rank
+        actuals = 0
+        if (.not. allocated(node%arg_indices)) return
+        if (size(node%arg_indices) /= 3) return
+        do i = 1, 3
+            arg = node%arg_indices(i); slot = i
+            if (.not. arena%has_node_at(arg)) return
+            select type (actual => arena%entries(arg)%node)
+            type is (assignment_node)
+                if (.not. actual%is_keyword_argument .or. actual%is_walrus) return
+                if (.not. arena%has_node_at(actual%target_index)) return
+                select type (key => arena%entries(actual%target_index)%node)
+                type is (identifier_node)
+                    if (.not. allocated(key%name)) return
+                    select case (to_lower(key%name))
+                    case ('vector'); slot = 1
+                    case ('mask'); slot = 2
+                    case ('field'); slot = 3
+                    case default; return
+                    end select
+                class default
+                    return
+                end select
+                arg = actual%value_index
+            end select
+            if (.not. arena%has_node_at(arg) .or. actuals(slot) /= 0) return
+            actuals(slot) = arg
+        end do
+        if (any(actuals == 0)) return
+        vector = actuals(1); mask = actuals(2)
+        call resolve_node_metadata(arena, vector, visiting)
+        call resolve_node_metadata(arena, mask, visiting)
+        if (.not. arena%entries(vector)%node%resolved_type_found) return
+        if (.not. arena%entries(mask)%node%resolved_type_found) return
+        rank = arena%entries(mask)%node%resolved_rank
+        if (arena%entries(mask)%node%resolved_type_kind /= TLOGICAL .or. rank < 1) return
+        if (arena%entries(vector)%node%resolved_rank /= 1) return
+        call set_intrinsic_metadata(node, arena%entries(vector)%node%resolved_type_kind, &
+            arena%entries(vector)%node%resolved_kind_value, rank)
+    end subroutine resolve_unpack_metadata
+
+    recursive subroutine resolve_pack_metadata(arena, node, visiting)
+        type(ast_arena_t), intent(inout) :: arena
+        type(call_or_subscript_node), intent(inout) :: node
+        logical, intent(inout) :: visiting(:)
+        integer :: i, arg, source
+        source = 0
+        if (.not. allocated(node%arg_indices)) return
+        do i = 1, size(node%arg_indices)
+            arg = node%arg_indices(i)
+            if (.not. arena%has_node_at(arg)) return
+            select type (actual => arena%entries(arg)%node)
+            type is (assignment_node)
+                if (.not. actual%is_keyword_argument) return
+                if (.not. arena%has_node_at(actual%target_index)) return
+                select type (key => arena%entries(actual%target_index)%node)
+                type is (identifier_node)
+                    if (to_lower(key%name) == 'array') source = actual%value_index
+                end select
+            class default
+                if (i == 1) source = arg
+            end select
+        end do
+        if (.not. arena%has_node_at(source)) return
+        call resolve_node_metadata(arena, source, visiting)
+        if (.not. arena%entries(source)%node%resolved_type_found) return
+        if (arena%entries(source)%node%resolved_type_kind == TDERIVED) then
+            ! PACK changes shape, not declared record identity.
+            if (len_trim(arena%entries(source)%node%resolved_derived_type_name) == 0) return
+            call copy_metadata_from_index(arena, source, node)
+            node%resolved_rank = 1
+        else
+            call set_intrinsic_metadata(node, arena%entries(source)%node%resolved_type_kind, &
+                arena%entries(source)%node%resolved_kind_value, 1)
+        end if
+    end subroutine resolve_pack_metadata
+
     subroutine resolve_reduction_metadata(arena, node, visiting)
         type(ast_arena_t), intent(inout) :: arena
         type(call_or_subscript_node), intent(inout) :: node
         logical, intent(inout) :: visiting(:)
-        integer :: i, idx, value_index, array_index, positional, rank, kind_value, result_type, value_offset
+        integer :: i, idx, value_index, array_index, positional, rank, kind_value, result_type, value_offset, mask_rank, rank_visits
         logical :: has_dim, keyword, logical_reduction, location_reduction
         character(:), allocatable :: argument_name
 
+        if(to_lower(node%name)=='count')then
+            call resolve_count_metadata(arena,node,visiting)
+            return
+        end if
         if (.not. allocated(node%arg_indices)) return
         array_index = 0
         kind_value = 4
@@ -1374,6 +1841,162 @@ contains
         if (to_lower(node%name) == 'count'.or.location_reduction) result_type = TINT
         call set_intrinsic_metadata(node, result_type, kind_value, rank)
     end subroutine resolve_reduction_metadata
+
+    subroutine resolve_count_metadata(arena,node,visiting)
+        type(ast_arena_t),intent(inout)::arena
+        type(call_or_subscript_node),intent(inout)::node
+        logical,intent(inout)::visiting(:)
+        integer::slots(3),j,idx,value,slot,pos,n,rank,visits,kind_value
+        logical::keyword_seen,keyword
+        character(:),allocatable::name
+        node%resolved_type_found=.false.;node%resolved_rank=-1
+        slots=0;pos=0;keyword_seen=.false.
+        if(.not.allocated(node%arg_indices))return
+        if(lbound(node%arg_indices,1)/=1)return
+        n=size(node%arg_indices)
+        if(n<1.or.n>3)return
+        do j=1,n
+            idx=node%arg_indices(j)
+            if(.not.arena%has_node_at(idx))return
+            value=idx;keyword=.false.;slot=0
+            select type(arg=>arena%entries(idx)%node)
+            type is(assignment_node)
+                if(.not.arg%is_keyword_argument.or.arg%is_walrus)return
+                keyword=.true.;keyword_seen=.true.;value=arg%value_index
+                if(.not.arena%has_node_at(arg%target_index))return
+                select type(key=>arena%entries(arg%target_index)%node)
+                type is(identifier_node)
+                    if(.not.allocated(key%name))return
+                    name=to_lower(key%name)
+                class default
+                    return
+                end select
+                select case(name)
+                case('mask');slot=1
+                case('dim');slot=2
+                case('kind');slot=3
+                case default;return
+                end select
+            end select
+            if(.not.keyword)then
+                if(keyword_seen)return
+                pos=pos+1;slot=pos
+            end if
+            if(slot<1.or.slot>3)return
+            if(slots(slot)/=0.or..not.arena%has_node_at(value))return
+            slots(slot)=value
+            call resolve_node_metadata(arena,value,visiting)
+        end do
+        if(slots(1)==0)return
+        if(.not.arena%entries(slots(1))%node%resolved_type_found)return
+        if(arena%entries(slots(1))%node%resolved_type_kind/=TLOGICAL)return
+        visits=128;rank=count_mask_rank(arena,slots(1),0,visits,visiting)
+        if(rank<1.or.rank>3)return
+        do j=2,3
+            if(slots(j)==0)cycle
+            if(.not.arena%entries(slots(j))%node%resolved_type_found)return
+            if(arena%entries(slots(j))%node%resolved_type_kind/=TINT.or. &
+               arena%entries(slots(j))%node%resolved_rank/=0)return
+        end do
+        if(slots(2)==0)then
+            rank=0
+        else
+            rank=rank-1
+        end if
+        kind_value=4
+        if(slots(3)/=0)call evaluate_integer_constant(arena,slots(3),kind_value,visiting)
+        if(kind_value/=4.and.kind_value/=8)return
+        call set_intrinsic_metadata(node,TINT,kind_value,rank)
+    end subroutine resolve_count_metadata
+
+    recursive integer function count_mask_rank(arena,index,depth,visits,visiting) result(rank)
+        type(ast_arena_t),intent(inout)::arena
+        integer,intent(in)::index,depth
+        integer,intent(inout)::visits
+        logical,intent(inout)::visiting(:)
+        integer::left_rank,right_rank,j,child,slots(2),slot,pos
+        logical::keyword_seen
+        character(:),allocatable::op,binding_error
+        type(declaration_binding_t)::intrinsic_binding
+        rank=-1
+        if(size(visiting)<arena%size)return
+        if(depth>32.or.visits<=0)return
+        visits=visits-1
+        if(.not.arena%has_node_at(index))return
+        ! Resolve only terminal leaves here. Cached binary parents may hide
+        ! unresolved children, while malformed call storage must be checked
+        ! before any generic resolver indexes it.
+        select type(leaf=>arena%entries(index)%node)
+        type is(binary_op_node)
+        type is(call_or_subscript_node)
+        class default
+            call resolve_node_metadata(arena,index,visiting)
+        end select
+        if(arena%entries(index)%node%resolved_type_found)rank=arena%entries(index)%node%resolved_rank
+        select type(node=>arena%entries(index)%node)
+        type is(binary_op_node)
+            if(.not.allocated(node%operator))then
+                rank=-1;return
+            end if
+            op=to_lower(trim(node%operator))
+            select case(op)
+            case('+','-','*','/','**','//','==','/=','<','<=','>','>=', &
+                 '.eq.','.ne.','.lt.','.le.','.gt.','.ge.','.and.','.or.','.eqv.','.neqv.','.not.')
+            case default
+                return
+            end select
+            left_rank=0;right_rank=0
+            if(node%left_index>0)left_rank=count_mask_rank(arena,node%left_index,depth+1,visits,visiting)
+            if(node%right_index>0)right_rank=count_mask_rank(arena,node%right_index,depth+1,visits,visiting)
+            if(left_rank<0.or.right_rank<0)then
+                rank=-1;return
+            end if
+            if(left_rank>0.and.right_rank>0.and.left_rank/=right_rank)then
+                rank=-1;return
+            end if
+            rank=max(left_rank,right_rank)
+        type is(call_or_subscript_node)
+            if(.not.allocated(node%name))return
+            if(to_lower(node%name)/='modulo'.and.to_lower(node%name)/='mod')return
+            if(.not.node%is_intrinsic.or.node%is_array_access)return
+            rank=-1;slots=0;pos=0;keyword_seen=.false.
+            if(.not.allocated(node%arg_indices))return
+            if(lbound(node%arg_indices,1)/=1.or.size(node%arg_indices)/=2)return
+            do j=1,2
+                child=node%arg_indices(j)
+                if(.not.arena%has_node_at(child))return
+                slot=0
+                select type(arg=>arena%entries(child)%node)
+                type is(assignment_node)
+                    if(.not.arg%is_keyword_argument.or.arg%is_walrus)return
+                    keyword_seen=.true.
+                    if(.not.arena%has_node_at(arg%target_index))return
+                    select type(key=>arena%entries(arg%target_index)%node)
+                    type is(identifier_node)
+                        if(.not.allocated(key%name))return
+                        select case(to_lower(key%name))
+                        case('a');slot=1
+                        case('p');slot=2
+                        case default;return
+                        end select
+                    class default
+                        return
+                    end select
+                    child=arg%value_index
+                class default
+                    if(keyword_seen)return
+                    pos=pos+1;slot=pos
+                end select
+                if(slots(slot)/=0)return
+                slots(slot)=child
+            end do
+            left_rank=count_mask_rank(arena,slots(1),depth+1,visits,visiting)
+            right_rank=count_mask_rank(arena,slots(2),depth+1,visits,visiting)
+            if(left_rank<0.or.right_rank<0)return
+            if(left_rank>0.and.right_rank>0.and.left_rank/=right_rank)return
+            rank=max(left_rank,right_rank)
+        end select
+    end function count_mask_rank
 
     subroutine resolve_spacing_nearest_metadata(arena,node,visiting,result_rank)
         type(ast_arena_t),intent(inout)::arena
@@ -1482,6 +2105,14 @@ contains
         if (.not. allocated(node%component_name)) return
         call resolve_node_metadata(arena, node%base_expr_index, visiting)
         if (.not. arena%has_node_at(node%base_expr_index)) return
+        if (to_lower(node%component_name) == 're' .or. to_lower(node%component_name) == 'im') then
+            associate (base => arena%entries(node%base_expr_index)%node)
+                if (base%resolved_type_kind == TCOMPLEX) then
+                    call set_intrinsic_metadata(node, TREAL, base%resolved_kind_value, base%resolved_rank)
+                    return
+                end if
+            end associate
+        end if
         ! Intrinsic CHARACTER type-parameter inquiry, not a component value.
         if (to_lower(node%component_name) == 'len') then
             if (arena%entries(node%base_expr_index)%node%resolved_type_kind == TCHAR) then
@@ -1498,6 +2129,23 @@ contains
         derived_index = binding%declaration_node_index
         call resolve_component_in_type(arena, derived_index, node%component_name, &
             node, visiting)
+
+        ! A supported scalar field selected from a bare rank-one record
+        ! array inherits the owner's rank, independent of the field kind.
+        if (binding%binding_kind /= BINDING_DERIVED_TYPE) return
+        if (.not. node%resolved_type_found .or. node%resolved_rank /= 0) return
+        if (.not. ((node%resolved_type_kind == TREAL .and. node%resolved_kind_value == 8) .or. &
+                   (node%resolved_type_kind == TINT .and. node%resolved_kind_value == 4) .or. &
+                    node%resolved_type_kind == TDERIVED)) return
+        select type (owner => arena%entries(node%base_expr_index)%node)
+        type is (identifier_node)
+            if (owner%resolved_type_found .and. owner%resolved_type_kind == TDERIVED .and. &
+                owner%resolved_rank == 1) node%resolved_rank = 1
+        type is (call_or_subscript_node)
+            if (node%resolved_type_kind == TDERIVED .and. owner%is_array_access .and. &
+                owner%resolved_type_found .and. owner%resolved_type_kind == TDERIVED .and. &
+                owner%resolved_rank == 1) node%resolved_rank = 1
+        end select
     end subroutine resolve_component_access
 
     recursive subroutine resolve_component_in_type(arena, derived_index, &
@@ -1532,12 +2180,7 @@ contains
         character(len=:), allocatable :: result_name
         integer :: i, body_index
 
-        result_name = ""
-        if (allocated(node%result_variable)) then
-            result_name = trim(node%result_variable)
-        else if (allocated(node%name)) then
-            result_name = trim(node%name)
-        end if
+        result_name = declared_function_result_name(node)
         ! A result declaration carries the rank and exact declared type. A
         ! provisional return_type may still contain implicit REAL here.
         if (len_trim(result_name) > 0 .and. allocated(node%body_indices)) then
@@ -1891,6 +2534,43 @@ contains
         kind_value = conventional_kind_selector(lowered)
     end function resolve_kind_selector
 
+    ! The inferred DIMENSION lane must not substitute a conventional kind
+    ! based on spelling (e.g. DP) for a missing or shadowed binding.
+    integer function resolve_declared_implicit_real_kind(arena,reference_index,selector) result(kind_value)
+        type(ast_arena_t),intent(in)::arena
+        integer,intent(in)::reference_index
+        character(len=*),intent(in)::selector
+        type(declaration_binding_t)::binding
+        character(len=:),allocatable::name,message,typ
+        integer::i,d,ios
+        logical::found
+        kind_value=0
+        name=compact_lower(selector)
+        if(len(name)==0)return
+        if(verify(name,'0123456789')==0)then
+            read(name,*,iostat=ios)kind_value
+            if(ios/=0)kind_value=0
+            return
+        end if
+        call resolve_name_at_node(arena,reference_index,name,binding,message)
+        if(.not.binding%found)then
+            found=resolve_intrinsic_module_kind(arena,reference_index,name,kind_value)
+            if(.not.found)kind_value=0
+            return
+        end if
+        d=binding%declaration_node_index
+        if(.not.arena%has_node_at(d))return
+        select type(decl=>arena%entries(d)%node)
+        type is(declaration_node)
+            if(.not.decl%is_parameter.or.decl%is_array.or..not.decl%has_initializer.or. &
+                .not.allocated(decl%type_name))return
+            typ=compact_lower(decl%type_name)
+            if(typ/='integer'.and.index(typ,'integer(')/=1)return
+            i=decl%initializer_index
+            kind_value=resolve_kind_expression(arena,i)
+        end select
+    end function resolve_declared_implicit_real_kind
+
     ! Kind names carried by the iso_fortran_env rename idiom, which leaves no
     ! declaration in the arena to resolve against.
     integer pure function conventional_kind_selector(selector) result(kind_value)
@@ -2082,6 +2762,34 @@ contains
         visiting(declaration_index) = .false.
     end subroutine resolve_named_integer_constant
 
+    integer function complex_literal_part_kind(arena, index) result(kind_value)
+        type(ast_arena_t), intent(in) :: arena
+        integer, intent(in) :: index
+        type(literal_node) :: typed
+        kind_value = 0
+        if (.not. arena%has_node_at(index)) return
+        select type (part => arena%entries(index)%node)
+        type is (literal_node)
+            typed = part
+            call resolve_literal(arena, index, typed)
+            select case (typed%resolved_type_kind)
+            case (TINT)
+                kind_value = default_kind_for_type(TREAL)
+            case (TREAL)
+                kind_value = typed%resolved_kind_value
+            end select
+        class default
+            if (.not. part%resolved_type_found) return
+            if (part%resolved_rank /= 0) return
+            select case (part%resolved_type_kind)
+            case (TINT)
+                kind_value = default_kind_for_type(TREAL)
+            case (TREAL)
+                kind_value = part%resolved_kind_value
+            end select
+        end select
+    end function complex_literal_part_kind
+
     recursive subroutine evaluate_integer_constant(arena, expr_index, value, &
             visiting)
         type(ast_arena_t), intent(in) :: arena
@@ -2146,6 +2854,42 @@ contains
                 return
             end if
             select case (compact_lower(expr%name))
+            case ("abs")
+                ! Integer constant ABS may select the result kind of INT.
+                ! Never negate the asymmetric minimum default integer.
+                if (expr%is_intrinsic.and..not.expr%is_array_access.and.allocated(expr%arg_indices)) then
+                    if (lbound(expr%arg_indices,1)/=1) then
+                        visiting(expr_index)=.false.;return
+                    end if
+                    if (size(expr%arg_indices)==1) then
+                        argument=expr%arg_indices(1)
+                        if (arena%has_node_at(argument)) then
+                            select type (arg=>arena%entries(argument)%node)
+                            type is (assignment_node)
+                                if (.not.arg%is_keyword_argument.or.arg%is_walrus) then
+                                    visiting(expr_index)=.false.;return
+                                end if
+                                if (.not.arena%has_node_at(arg%target_index)) then
+                                    visiting(expr_index)=.false.;return
+                                end if
+                                select type (target=>arena%entries(arg%target_index)%node)
+                                type is(identifier_node)
+                                    if (.not.allocated(target%name)) then
+                                        visiting(expr_index)=.false.;return
+                                    end if
+                                    if (compact_lower(target%name)/='a') then
+                                        visiting(expr_index)=.false.;return
+                                    end if
+                                class default
+                                    visiting(expr_index)=.false.;return
+                                end select
+                                argument=arg%value_index
+                            end select
+                            call evaluate_integer_constant(arena,argument,lhs,visiting)
+                            if (lhs>=-huge(lhs)) value=abs(lhs)
+                        end if
+                    end if
+                end if
             case ("kind")
                 ! KIND is a type inquiry, not evaluation of its argument data.
                 if (allocated(expr%arg_indices)) then
@@ -2167,6 +2911,17 @@ contains
                                     typed_literal = arg
                                     call resolve_literal(arena, argument, typed_literal)
                                     value = typed_literal%resolved_kind_value
+                                end block
+                            type is (complex_literal_node)
+                                ! During inference neither the whole literal
+                                ! nor its parts need have been annotated yet.
+                                ! Derive KIND from the source-typed components,
+                                ! not from the provisional default REAL value.
+                                block
+                                    integer :: re_kind, im_kind
+                                    re_kind = complex_literal_part_kind(arena, arg%real_index)
+                                    im_kind = complex_literal_part_kind(arena, arg%imag_index)
+                                    if (re_kind > 0 .and. im_kind > 0) value = max(re_kind, im_kind)
                                 end block
                             end select
                         end if
@@ -2203,6 +2958,48 @@ contains
                 else
                     value=0
                 end if
+            case ("selected_char_kind")
+                if(expr%is_intrinsic.and..not.expr%is_array_access.and.allocated(expr%arg_indices))then
+                    if(lbound(expr%arg_indices,1)/=1)then
+                        visiting(expr_index)=.false.;return
+                    end if
+                    if(size(expr%arg_indices)==1)then
+                        argument=expr%arg_indices(1)
+                        if(arena%has_node_at(argument))then
+                            select type(arg=>arena%entries(argument)%node)
+                            type is(assignment_node)
+                                if(.not.arg%is_keyword_argument.or.arg%is_walrus)then
+                                    visiting(expr_index)=.false.;return
+                                end if
+                                if(.not.arena%has_node_at(arg%target_index))then
+                                    visiting(expr_index)=.false.;return
+                                end if
+                                select type(target=>arena%entries(arg%target_index)%node)
+                                type is(identifier_node)
+                                    if(.not.allocated(target%name))then
+                                        visiting(expr_index)=.false.;return
+                                    end if
+                                    if(to_lower(target%name)/='name')then
+                                        visiting(expr_index)=.false.;return
+                                    end if
+                                class default
+                                    visiting(expr_index)=.false.;return
+                                end select
+                                argument=arg%value_index
+                            end select
+                            block
+                                logical::found_text
+                                integer::name_visits
+                                name_visits=512
+                                call character_kind_name(arena,argument,raw,found_text,visiting,0,name_visits)
+                                if(found_text)then
+                                    value=-1
+                                    if(to_lower(trim(raw))=='ascii'.or.to_lower(trim(raw))=='default')value=1
+                                end if
+                            end block
+                        end if
+                    end if
+                end if
             case ("selected_real_kind")
                 call evaluate_selected_real_kind(arena, expr, value, visiting)
             case ("selected_int_kind")
@@ -2213,6 +3010,147 @@ contains
         end select
         visiting(expr_index) = .false.
     end subroutine evaluate_integer_constant
+
+    recursive subroutine character_kind_name(arena,index,text,ok,visiting,depth,visits)
+        type(ast_arena_t),intent(in)::arena
+        integer,intent(in)::index,depth
+        integer,intent(inout)::visits
+        character(:),allocatable,intent(out)::text
+        logical,intent(out)::ok
+        logical,intent(inout)::visiting(:)
+        type(declaration_binding_t)::binding
+        character(:),allocatable::left,right,err,raw
+        integer::a,j,n,written,length_value,ios
+        logical::good
+        text='';ok=.false.
+        if(visits<=0)return
+        visits=visits-1
+        if(depth>32.or..not.arena%has_node_at(index))return
+        if(visiting(index))return
+        visiting(index)=.true.
+        select type(e=>arena%entries(index)%node)
+        type is(literal_node)
+            if(allocated(e%value).and.e%literal_kind==LITERAL_STRING)then
+                raw=e%value;n=len(raw)
+                if(n>=2.and.n<=65538)then
+                    if((raw(1:1)==achar(39).or.raw(1:1)=='"').and.raw(n:n)==raw(1:1))then
+                        text=repeat(' ',n-2);j=2;written=0;good=.true.
+                        do while(j<n)
+                            written=written+1;text(written:written)=raw(j:j)
+                            if(raw(j:j)==raw(1:1))then
+                                if(j+1>=n)then
+                                    good=.false.;exit
+                                end if
+                                if(raw(j+1:j+1)/=raw(1:1))then
+                                    good=.false.;exit
+                                end if
+                                j=j+1
+                            end if
+                            j=j+1
+                        end do
+                        if(good)then
+                            text=text(:written);ok=.true.
+                        end if
+                    end if
+                end if
+            end if
+        type is(identifier_node)
+            if(allocated(e%name))then
+                call resolve_name_at_node(arena,index,e%name,binding,err)
+                if(binding%found)then
+                    a=binding%declaration_node_index
+                    if(arena%has_node_at(a))then
+                        select type(d=>arena%entries(a)%node)
+                        type is(declaration_node)
+                            if(d%is_parameter.and.d%has_initializer)then
+                                call character_kind_name(arena,d%initializer_index,text,ok,visiting,depth+1,visits)
+                                if(ok)then
+                                    length_value=1
+                                    if(d%has_character_length.and.allocated(d%character_length_expr))then
+                                        raw=trim(adjustl(d%character_length_expr))
+                                        if(raw=='*')then
+                                            length_value=len(text)
+                                        else
+                                            read(raw,*,iostat=ios)length_value
+                                            if(ios/=0)then
+                                                call resolve_name_at_node(arena,a,raw,binding,err)
+                                                good=.false.
+                                                if(binding%found) call character_length_parameter(arena, &
+                                                    binding%declaration_node_index,length_value,good,visiting,depth+1,visits)
+                                                if(.not.good)ok=.false.
+                                            end if
+                                        end if
+                                    end if
+                                    if(length_value<0)length_value=0
+                                    if(length_value>65536)ok=.false.
+                                    if(ok)text=text(:min(len(text),length_value))//repeat(' ',max(0,length_value-len(text)))
+                                end if
+                            end if
+                        end select
+                    end if
+                end if
+            end if
+        type is(binary_op_node)
+            if(allocated(e%operator))then
+                if(e%operator=='//')then
+                    call character_kind_name(arena,e%left_index,left,good,visiting,depth+1,visits)
+                    if(good)then
+                        call character_kind_name(arena,e%right_index,right,good,visiting,depth+1,visits)
+                        if(good.and.len(left)+len(right)<=65536)then
+                            text=left//right;ok=.true.
+                        end if
+                    end if
+                end if
+            end if
+        end select
+        visiting(index)=.false.
+    end subroutine character_kind_name
+
+    recursive subroutine character_length_parameter(arena,index,value,ok,visiting,depth,visits)
+        type(ast_arena_t),intent(in)::arena
+        integer,intent(in)::index,depth
+        integer,intent(out)::value
+        logical,intent(out)::ok
+        logical,intent(inout)::visiting(:)
+        integer,intent(inout)::visits
+        type(declaration_binding_t)::binding
+        character(:),allocatable::err,raw
+        integer::ios
+        value=0;ok=.false.
+        if(depth>32.or.visits<=0.or..not.arena%has_node_at(index))return
+        if(visiting(index))return
+        visits=visits-1;visiting(index)=.true.
+        select type(e=>arena%entries(index)%node)
+        type is(declaration_node)
+            if(e%is_parameter.and.e%has_initializer) &
+                call character_length_parameter(arena,e%initializer_index,value,ok,visiting,depth+1,visits)
+        type is(literal_node)
+            if(e%literal_kind==LITERAL_INTEGER.and.allocated(e%value))then
+                raw=e%value
+                if(index_char(raw,'_')>0)raw=raw(:index_char(raw,'_')-1)
+                read(raw,*,iostat=ios)value
+                ok=ios==0
+            end if
+        type is(identifier_node)
+            if(allocated(e%name))then
+                call resolve_name_at_node(arena,index,e%name,binding,err)
+                if(binding%found) call character_length_parameter(arena,binding%declaration_node_index, &
+                    value,ok,visiting,depth+1,visits)
+            end if
+        end select
+        visiting(index)=.false.
+    contains
+        integer function index_char(text,ch)result(at)
+            character(*),intent(in)::text,ch
+            integer::j
+            at=0
+            do j=1,len(text)
+                if(text(j:j)==ch)then
+                    at=j;return
+                end if
+            end do
+        end function
+    end subroutine character_length_parameter
 
     subroutine evaluate_selected_real_kind(arena, node, value, visiting)
         type(ast_arena_t), intent(in) :: arena
@@ -2498,7 +3436,7 @@ contains
         position = 0
         if (.not. allocated(node%arg_indices)) return
         select case (intrinsic_name)
-        case ("real", "aint", "anint", "char", "achar", "iachar", "nint", "floor", "ceiling", "index", "scan", "verify", "len_trim", "shape", "maskl", "maskr")
+        case ("storage_size", "real", "aint", "anint", "char", "achar", "iachar", "ichar", "nint", "floor", "ceiling", "index", "scan", "verify", "len_trim", "len", "shape", "maskl", "maskr")
             do i = 1, size(node%arg_indices)
                 argument_index = node%arg_indices(i)
                 if (.not. arena%has_node_at(argument_index)) cycle

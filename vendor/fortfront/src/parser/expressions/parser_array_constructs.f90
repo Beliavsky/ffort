@@ -58,8 +58,8 @@ contains
         integer, allocatable :: where_body_indices(:)
         type(statement_callbacks_t) :: callbacks
         logical :: single_line
-        character(len=9), parameter :: where_end_keywords(3) = [ &
-            'elsewhere', 'end where', 'endwhere ']
+        character(len=10), parameter :: where_end_keywords(4) = [character(len=10) :: &
+            'elsewhere', 'else where', 'end where', 'endwhere']
 
         ! Consume 'where' keyword
         token = parser%peek()
@@ -179,6 +179,7 @@ contains
         type(elsewhere_clause_t), allocatable :: temp_clauses(:)
         integer :: num_clauses
         integer :: clause_mask_index
+        integer :: lookahead
         integer, allocatable :: clause_body_indices(:)
 
         num_clauses = 0
@@ -188,9 +189,21 @@ contains
             token = parser%peek()
             if (parser%is_at_end()) exit
             if (token%kind /= TK_KEYWORD) exit
-            if (token%text /= "elsewhere") exit
-
-            token = parser%consume()
+            if (token%text == "else") then
+                lookahead = parser%current_token + 1
+                do while (lookahead <= size(parser%tokens))
+                    if (parser%tokens(lookahead)%kind /= TK_WHITESPACE) exit
+                    lookahead = lookahead + 1
+                end do
+                if (lookahead > size(parser%tokens)) exit
+                if (parser%tokens(lookahead)%kind /= TK_KEYWORD .or. &
+                    parser%tokens(lookahead)%text /= "where") exit
+                parser%current_token = lookahead + 1
+            else if (token%text == "elsewhere") then
+                token = parser%consume()
+            else
+                exit
+            end if
 
             clause_mask_index = 0
             token = parser%peek()
@@ -346,6 +359,14 @@ contains
         allocate (associations(10)) ! Initial allocation
 
         do while (.not. parser%is_at_end())
+            ! The lexer retains comment/newline trivia on continued headers.
+            ! It is not an association name and must not truncate the list.
+            do while (.not. parser%is_at_end())
+                token = parser%peek()
+                if (token%kind /= TK_COMMENT .and. token%kind /= TK_WHITESPACE .and. &
+                    token%kind /= TK_NEWLINE) exit
+                token = parser%consume()
+            end do
             ! Parse association name
             token = parser%peek()
             if (token%kind /= TK_IDENTIFIER) exit
@@ -618,7 +639,8 @@ contains
         integer :: line, column
         integer, allocatable :: body_indices(:)
         type(statement_callbacks_t) :: callbacks
-        character(len=3), parameter :: block_end_keywords(1) = ['end']
+        character(len=8), parameter :: block_end_keywords(2) = &
+            [character(len=8) :: 'end', 'endblock']
 
         token = parser%peek()
         line = token%line
@@ -645,8 +667,17 @@ contains
                         token%kind == TK_COMMENT)
                     token = parser%consume()
                 end do
-                if (token%kind == TK_IDENTIFIER) token = parser%consume()
+                if (token%kind == TK_IDENTIFIER .or. token%kind == TK_KEYWORD) &
+                    token = parser%consume()
             end if
+        end if
+
+        token = parser%peek()
+        if (to_lower(token%text) == "endblock") then
+            token = parser%consume()
+            token = parser%peek()
+            if (token%kind == TK_IDENTIFIER .or. token%kind == TK_KEYWORD) &
+                token = parser%consume()
         end if
 
         block_index = push_block_construct(arena, body_indices, &

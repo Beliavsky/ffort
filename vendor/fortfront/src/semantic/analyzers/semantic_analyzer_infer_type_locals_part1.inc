@@ -167,7 +167,7 @@
                 call finalize_data_statement_node(node_index, expr)
             type is (array_literal_node)
                 node_type = infer_array_literal_type(arena, expr, &
-                                                     module_get_node_type_wrapper)
+                                                     module_get_node_type_wrapper, this%input_mode)
                 call finalize_node(node_index, node_type)
             type is (array_slice_node)
                 node_type = infer_array_slice_type(arena, expr, &

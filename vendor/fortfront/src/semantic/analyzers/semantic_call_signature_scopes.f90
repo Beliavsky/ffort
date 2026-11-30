@@ -12,6 +12,7 @@ module semantic_call_signature_scopes
     use ast_nodes_misc, only: interface_block_node, intrinsic_statement_node, &
         use_statement_node
     use ast_nodes_procedure, only: function_def_node, subroutine_def_node
+    use semantic_strict_argument_type_checker_resolution, only: map_use_name
     use string_utils_mod, only: to_lower
     implicit none
     private
@@ -222,6 +223,7 @@ contains
         integer :: i
         integer :: m
         integer, allocatable :: module_indices(:)
+        character(len=:), allocatable :: remote_name
 
         entity = name_entity_t()
         if (.not. allocated(indices)) return
@@ -231,6 +233,12 @@ contains
             select type (child => arena%entries(indices(i))%node)
                 type is (use_statement_node)
                 if (.not. allocated(child%module_name)) cycle
+                ! The local designator may be absent from ONLY, mapped to a
+                ! different remote name, or hidden by a rename. Do not test
+                ! its signature against an unrelated same-named specific.
+                call map_use_name(child, lowered, remote_name)
+                if (.not. allocated(remote_name)) cycle
+                if (len_trim(remote_name) == 0) cycle
                 do m = 1, arena%size
                     if (.not. arena%has_node_at(m)) cycle
                     select type (candidate => arena%entries(m)%node)
@@ -240,7 +248,7 @@ contains
                         module_indices = joined(candidate%declaration_indices, &
                             candidate%procedure_indices)
                         entity = resolve_name_in_indices(arena, module_indices, &
-                            lowered)
+                            remote_name)
                         if (entity%kind /= ENTITY_NONE) return
                     class default
                         cycle

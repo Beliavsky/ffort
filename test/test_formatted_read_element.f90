@@ -95,7 +95,7 @@ program test_formatted_read_element
         case(50);q%expressions(leaf)%kind=ex_output_do
         case(51);q%expressions(index_root)%left=index_root
         case(52);q%expressions(leaf)%symbol=ss
-        case(53);q%code(pc)%format='(a4)'
+        case(53);q%code(pc)%format='(a0)'
         case(54);q%code(pc)%items=[target,target]
         case(55);q%code(pc)%scope=-1
         case(56);q%expressions(leaf)%dims(1)=1_int64

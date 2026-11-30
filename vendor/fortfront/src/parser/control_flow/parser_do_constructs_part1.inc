@@ -485,7 +485,7 @@
                 idx = idx - 1
                 cycle
             case (TK_KEYWORD)
-                if (tokens(idx)%text == "else") then
+                if (to_lower(tokens(idx)%text) == "else") then
                     is_else_if_context = .true.
                 end if
                 return
@@ -508,12 +508,12 @@
         do while (idx <= size(tokens))
             select case (tokens(idx)%kind)
             case (TK_KEYWORD)
-                select case (tokens(idx)%text)
+                select case (to_lower(tokens(idx)%text))
                 case ("if")
                     if (.not. is_else_if_context(tokens, idx)) then
                         if (has_then_before_newline(tokens, idx)) depth = depth + 1
                     end if
-                case ("endif")
+                case ("endif", "end if")
                     depth = depth - 1
                     if (depth == 0) then
                         find_matching_end_if = idx
@@ -522,7 +522,7 @@
                 case ("end")
                     if (idx + 1 <= size(tokens)) then
                         if (tokens(idx + 1)%kind == TK_KEYWORD) then
-                            if (tokens(idx + 1)%text == "if") then
+                            if (to_lower(tokens(idx + 1)%text) == "if") then
                                 depth = depth - 1
                                 if (depth == 0) then
                                     find_matching_end_if = idx + 1
@@ -631,6 +631,7 @@
         callbacks%parse_where => parse_where_construct
         callbacks%parse_forall => parse_forall
         callbacks%parse_associate => parse_associate
+        callbacks%parse_block => parse_block_construct
     end function build_do_body_callbacks
 
     recursive function parse_do_loop(parser, arena) result(loop_index)
@@ -779,6 +780,7 @@
         block
             integer, allocatable :: body_indices(:)
             integer :: stmt_start, stmt_end, j, token_count, next_index
+            character(len=:), allocatable :: direct_continue_label
             integer :: nested_index
             type(token_t), allocatable, target :: stmt_tokens(:)
             type(token_t) :: next_token
@@ -866,8 +868,29 @@
                 ! ASSOCIATE is a full construct, not a one-line statement.
                 ! Parse it against the parent stream so its body remains nested
                 ! in this DO node instead of being emitted as later siblings.
+                ! BLOCK must consume the parent stream, including named forms.
+                ! Header-only slicing loses its local declarations and terminator.
+                next_index = block_construct_start(parser%tokens, stmt_start)
+                if (next_index > 0) then
+                    if (to_lower(parser%tokens(next_index)%text) == 'block') then
+                        parser%current_token = next_index
+                        nested_index = parse_block_construct(parser, arena)
+                        if (nested_index > 0) then
+                            body_indices = [body_indices, nested_index]
+                            cycle
+                        end if
+                    end if
+                end if
                 nested_index = 0
                 if (parser%tokens(stmt_start)%kind == TK_KEYWORD) then
+                    if (to_lower(parser%tokens(stmt_start)%text) == 'where') then
+                        parser%current_token = stmt_start
+                        if (.not. keyword_should_parse_as_identifier(parser%tokens(stmt_start), parser)) then
+                            ! A one-line slice loses a WHERE construct's body.
+                            nested_index = parse_where_construct(parser, arena)
+                            if (nested_index == 0) parser%current_token = stmt_start
+                        end if
+                    end if
                     if (to_lower(parser%tokens(stmt_start)%text) == 'associate') then
                         if (associated(callbacks%parse_associate)) then
                             nested_index = callbacks%parse_associate(parser, arena)
@@ -1012,6 +1035,8 @@
                 end block
 
                 if (stmt_end >= stmt_start) then
+                    if (.not. is_concurrent) &
+                    call locate_labeled_do_continue(parser%tokens, stmt_start, stmt_end, direct_continue_label)
                     token_count = stmt_end - stmt_start + 1
                     allocate (stmt_tokens(token_count + 1))
                     stmt_tokens(1:token_count) = parser%tokens(stmt_start:stmt_end)
@@ -1063,6 +1088,8 @@
                                                                   loop_index, &
                                                                   callbacks, &
                                                                   parent_parser=parser)
+                        if (allocated(direct_continue_label)) &
+                            call attach_labeled_do_continue(arena, stmt_indices, direct_continue_label)
 
                         do k = 1, size(stmt_indices)
                             if (stmt_indices(k) > 0) then

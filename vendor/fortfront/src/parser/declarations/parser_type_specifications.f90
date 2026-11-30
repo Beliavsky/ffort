@@ -2,10 +2,11 @@ module parser_type_specifications_module
     ! Type specification parsing module for implicit statements
     use lexer_core, only: token_t, TK_IDENTIFIER, TK_NUMBER, &
         TK_OPERATOR, TK_KEYWORD, TK_NEWLINE, TK_COMMENT, &
-        TK_WHITESPACE
+        TK_WHITESPACE, to_lower
     use parser_state_module, only: parser_state_t
     use ast_arena_modern, only: ast_arena_t
     use ast_factory_statements, only: push_implicit_statement
+    use ast_nodes_misc, only: implicit_statement_node
     use parser_implicit_shared_module, only: parse_none_spec_list
     use parser_implicit_letter_specs_module, only: validate_implicit_letter_specs
     implicit none
@@ -16,6 +17,7 @@ module parser_type_specifications_module
         character(len=:), allocatable :: type_name
         logical :: has_kind = .false.
         integer :: kind_value = 0
+        character(len=:), allocatable :: kind_selector_name
         logical :: has_length = .false.
         integer :: length_value = 0
         character(len=64), allocatable :: letter_ranges(:)
@@ -241,7 +243,7 @@ contains
         stmt_index = 0
 
         token = parser%peek()
-        if (token%kind /= TK_KEYWORD .or. token%text /= "none") return
+        if (token%kind /= TK_KEYWORD .or. to_lower(token%text) /= "none") return
 
         token = parser%consume()
         none_spec = ""
@@ -295,12 +297,67 @@ contains
         end do
     end subroutine parse_implicit_spec_sequence
 
+    ! A single selector group is distinguishable from a letter list only
+    ! when a second '(' follows. Preserve a bare named REAL kind without
+    ! prematurely assuming its value or rewriting the letter ranges.
+    logical function parse_simple_real_kind(parser, spec) result(parsed)
+        type(parser_state_t), intent(inout) :: parser
+        type(implicit_spec_info_t), intent(inout) :: spec
+        type(token_t) :: t, value
+        integer :: pos, ios, after_name
+
+        parsed = .false.
+        pos = parser%current_token
+        t = next_kind_probe_token(parser, pos)
+        if (t%kind /= TK_OPERATOR .or. t%text /= '(') return
+        t = next_kind_probe_token(parser, pos)
+        if (to_lower(t%text) == 'kind') then
+            after_name = pos
+            value = next_kind_probe_token(parser, pos)
+            if (value%kind == TK_OPERATOR .and. value%text == '=') then
+                t = next_kind_probe_token(parser, pos)
+            else
+                pos = after_name
+            end if
+        end if
+        if (t%kind /= TK_IDENTIFIER .and. t%kind /= TK_KEYWORD .and. &
+            t%kind /= TK_NUMBER) return
+        value = t
+        t = next_kind_probe_token(parser, pos)
+        if (t%kind /= TK_OPERATOR .or. t%text /= ')') return
+        t = next_kind_probe_token(parser, pos)
+        if (t%kind /= TK_OPERATOR .or. t%text /= '(') return
+        if (value%kind == TK_NUMBER) then
+            read(value%text, *, iostat=ios) spec%kind_value
+            if (ios /= 0) return
+        else
+            spec%kind_selector_name = value%text
+        end if
+        spec%has_kind = .true.
+        ! Retain the second opening parenthesis for the letter-list parser.
+        parser%current_token = pos - 1
+        parsed = .true.
+    end function parse_simple_real_kind
+
+    function next_kind_probe_token(parser, pos) result(t)
+        type(parser_state_t), intent(in) :: parser
+        integer, intent(inout) :: pos
+        type(token_t) :: t
+
+        do
+            t = parser%get_token_at_index(pos)
+            pos = pos + 1
+            if (t%kind /= TK_WHITESPACE) exit
+        end do
+    end function next_kind_probe_token
+
     logical function parse_implicit_single_spec(parser, spec) result(success)
         type(parser_state_t), intent(inout) :: parser
         type(implicit_spec_info_t), intent(out) :: spec
         type(token_t) :: token
         integer :: saved_pos
         integer :: range_count
+        logical :: has_simple_real_kind
         character(len=64), allocatable :: tmp_ranges(:)
 
         success = .false.
@@ -311,8 +368,13 @@ contains
         spec%type_name = token%text
         token = parser%consume()
 
+        has_simple_real_kind = .false.
+        if (to_lower(spec%type_name) == "real") then
+            has_simple_real_kind = parse_simple_real_kind(parser, spec)
+        end if
         token = parser%peek()
-        if (token%kind == TK_OPERATOR .and. token%text == "(") then
+        if (.not. has_simple_real_kind .and. &
+                token%kind == TK_OPERATOR .and. token%text == "(") then
             saved_pos = parser%current_token
             if (is_type_parameter_specification(parser, spec%type_name)) then
                 token = parser%consume()
@@ -414,6 +476,12 @@ contains
                         line=line, &
                         column=column, &
                         parent_index=0)
+                end if
+                if (allocated(spec%kind_selector_name)) then
+                    select type (node => arena%entries(created_indices(i))%node)
+                    type is (implicit_statement_node)
+                        node%kind_selector_name = spec%kind_selector_name
+                    end select
                 end if
             end associate
         end do

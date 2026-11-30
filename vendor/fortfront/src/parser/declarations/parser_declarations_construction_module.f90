@@ -34,7 +34,7 @@ contains
 
         name_buffer = adjustl(trim(var_name))
 
-        if (attr_info%has_global_dimensions) then
+        if (attr_info%has_global_dimensions .and. .not. has_local_dimensions) then
             decl_index = create_dimensional_declaration( &
                 arena, type_spec, attr_info, name_buffer, initializer_index, &
                 attr_info%global_dimension_indices)

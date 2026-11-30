@@ -69,6 +69,17 @@ program test_recursion
             exit
         end do
         call verify_frontend(effects,p,d)
+        call expect(d%code==1,'invented stdout still differs from RETURN source')
+        ! Static stdout is no longer a forbidden ordinary-function effect.
+        ! Keep an independent graph test using an invented defined-WRITE
+        ! effect in each recursive member, not valid defined-I/O execution.
+        call parse_subset(effects,p,d)
+        do i=1,p%nc
+            if(p%code(i)%scope/=target.or.p%code(i)%op/=op_return) cycle
+            p%code(i)%op=op_write_defined
+            exit
+        end do
+        call verify_frontend(effects,p,d)
         call expect(d%code==1,'cycle member cannot hide a transitive external effect')
         call expect(index(d%message,'transitively performs external effects')>0,'effect analysis diagnostic')
     end do

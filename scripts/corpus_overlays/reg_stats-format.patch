@@ -1,0 +1,11 @@
+--- a/reg_stats.f90
++++ b/reg_stats.f90
+@@ -1156,7 +1156,7 @@
+ nrow          = size(aa,1)
+ if (present(iuse_obs)) then
+    if (any(iuse_obs < 1) .or. any(iuse_obs > nrow)) then
+-      write (*,"(a)") msg // "nrow, minval(iuse_obs), maxval(iuse_obs)=",nrow,minval(iuse_obs),maxval(iuse_obs), &
++      write (*,"(a,3(1x,i0),a)") msg // "nrow, minval(iuse_obs), maxval(iuse_obs)=",nrow,minval(iuse_obs),maxval(iuse_obs), &
+                      " need 1 <= iuse_obs <= nrow for all iuse_obs, STOPPING"
+       stop
+    end if

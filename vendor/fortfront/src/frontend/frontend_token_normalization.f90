@@ -46,6 +46,16 @@ contains
             prev_token = find_previous_nontrivial_token(tokens, i)
             next_token = find_next_nontrivial_token(tokens, i)
 
+            ! A following '(' alone does not make STOP an identifier: it
+            ! may open the stop code, including after ERROR or a logical IF.
+            ! Explicit identifier contexts still win. At statement start the
+            ! parser recognizes an assignment designator such as stop(i)=n.
+            if (lowered == "stop" .and. next_token%kind == TK_OPERATOR) then
+                if (next_token%text == "(" .and. &
+                    .not. token_precedes_identifier(prev_token) .and. &
+                    .not. token_requires_identifier_after(prev_token)) cycle
+            end if
+
             if (token_precedes_identifier(prev_token) .or. &
                 token_requires_identifier_after(prev_token) .or. &
                 token_follows_identifier_context(next_token)) then

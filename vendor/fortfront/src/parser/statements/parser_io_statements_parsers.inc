@@ -199,7 +199,7 @@
         if (token%kind /= TK_OPERATOR .or. token%text /= ',') return
         token = parser%consume()
         if (parse_namelist_clause(parser, namelist_group)) return
-        has_keyworded_format = parse_keyworded_format_clause(parser, format_spec)
+        has_keyworded_format = parse_keyworded_format_clause(parser, arena, format_spec, format_expr_index)
         if (has_keyworded_format) return
         call parse_positional_format(parser, arena, format_spec, &
             format_expr_index, is_control_specifier= &
@@ -492,7 +492,7 @@
         line = token%line
         column = token%column
 
-        if (token%kind /= TK_KEYWORD .or. token%text /= "format") then
+        if (token%kind /= TK_KEYWORD .or. to_lower(token%text) /= "format") then
             format_index = 0
             return
         end if
@@ -630,7 +630,7 @@
         type(ast_arena_t), intent(inout) :: arena
         integer :: open_index
         type(token_t) :: token
-        integer :: line, column
+        integer :: line, column, depth
         character(len=:), allocatable :: spec_text
         character(len=:), allocatable :: lowered
         type(parser_state_t) :: specifier_parser
@@ -655,11 +655,19 @@
         specifier_parser = parser
 
         spec_text = ""
+        depth = 0
         do while (.not. parser%is_at_end())
             token = parser%peek()
-            if (token%kind == TK_OPERATOR .and. token%text == ")") then
-                token = parser%consume()
-                exit
+            if (token%kind == TK_OPERATOR) then
+                if (token%text == "(") then
+                    depth = depth + 1
+                else if (token%text == ")") then
+                    if (depth == 0) then
+                        token = parser%consume()
+                        exit
+                    end if
+                    depth = depth - 1
+                end if
             end if
 
             if (token%kind == TK_OPERATOR .and. token%text == ",") then

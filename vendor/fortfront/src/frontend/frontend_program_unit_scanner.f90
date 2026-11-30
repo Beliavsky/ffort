@@ -24,6 +24,8 @@ module frontend_program_unit_scanner
 contains
 
     include 'frontend_program_unit_scanner_part1.inc'
+    ! PROGRAM now scans contained procedures before interpreting bare END.
+    ! Procedure-unit lexing keeps nested interface blocks as part of the containing unit.
     include 'frontend_program_unit_scanner_part2.inc'
     include 'frontend_program_unit_scanner_part3.inc'
 

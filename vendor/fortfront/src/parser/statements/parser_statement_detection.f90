@@ -175,7 +175,8 @@ contains
         integer, intent(in) :: start_index
 
         type(statement_tracker_t) :: tracker
-        integer :: idx
+        integer :: idx, previous
+        integer :: suffix
         type(token_t) :: token
         logical :: done, restart_iteration
 
@@ -206,9 +207,40 @@ contains
                 ! Skip insignificant tokens
             case (TK_KEYWORD)
                 if (to_lower(token%text) == "end") then
+                    ! EXIT END and CYCLE END use END as a construct name.
+                    previous = idx - 1
+                    do while (previous >= start_index)
+                        if (tokens(previous)%kind /= TK_WHITESPACE) exit
+                        previous = previous - 1
+                    end do
+                    if (previous >= start_index) then
+                        if (to_lower(tokens(previous)%text) == "exit" .or. &
+                            to_lower(tokens(previous)%text) == "cycle") then
+                            end_index = idx
+                            idx = idx + 1
+                            cycle
+                        end if
+                    end if
                     call process_end_keyword(tokens, idx, tracker, end_index, &
                         done, restart_iteration)
                 else
+                    ! The second word of ELSE WHERE is not a new WHERE
+                    ! opener, and the first is not the ELSE of an outer IF.
+                    if (tracker%where_depth > 0 .and. to_lower(token%text) == "else") then
+                        suffix = idx + 1
+                        do while (suffix <= size(tokens))
+                            if (tokens(suffix)%kind /= TK_WHITESPACE) exit
+                            suffix = suffix + 1
+                        end do
+                        if (suffix <= size(tokens)) then
+                            if (tokens(suffix)%kind == TK_KEYWORD .and. &
+                                to_lower(tokens(suffix)%text) == "where") then
+                                end_index = suffix
+                                idx = suffix + 1
+                                cycle
+                            end if
+                        end if
+                    end if
                     done = handle_regular_keyword(tokens, idx, tracker, end_index)
                 end if
             case default
@@ -622,7 +654,7 @@ contains
         type(token_t), intent(in) :: tokens(:)
         integer, intent(in) :: start_index
         integer, intent(in) :: initial_end
-        integer :: idx, depth
+        integer :: idx, depth, following
         type(token_t) :: token
 
         end_index = initial_end
@@ -642,6 +674,13 @@ contains
         do while (idx <= size(tokens))
             token = tokens(idx)
             if (token%kind == TK_KEYWORD) then
+                following = next_significant_index(tokens, idx + 1)
+                if (following <= size(tokens)) then
+                    if (tokens(following)%text == ":") then
+                        idx = idx + 1
+                        cycle
+                    end if
+                end if
                 select case (to_lower(trim(token%text)))
                 case ("block")
                     if (.not. next_keyword_is(tokens, idx, "data")) then
@@ -686,7 +725,8 @@ contains
         end do
 
         if (name_index <= size(tokens)) then
-            if (tokens(name_index)%kind == TK_IDENTIFIER) then
+            if (tokens(name_index)%kind == TK_IDENTIFIER .or. &
+                tokens(name_index)%kind == TK_KEYWORD) then
                 extended_end = name_index
             end if
         end if

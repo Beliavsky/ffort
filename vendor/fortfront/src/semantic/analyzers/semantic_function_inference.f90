@@ -26,17 +26,18 @@ module semantic_function_inference
 contains
 
     function determine_function_return_type(arena, func_node, param_names, &
-            param_types, next_var_id) &
+            param_types, next_var_id, standard_mode) &
             result(return_type)
         type(ast_arena_t), intent(in) :: arena
         type(function_def_node), intent(in) :: func_node
         character(len=64), allocatable, intent(in) :: param_names(:)
         type(mono_type_t), allocatable, intent(in) :: param_types(:)
         integer, intent(inout) :: next_var_id
+        logical, intent(in) :: standard_mode
         type(mono_type_t) :: return_type
         character(len=:), allocatable :: result_name
 
-        result_name = resolve_result_variable_name(arena, func_node)
+        result_name = resolve_result_variable_name(arena, func_node, standard_mode)
         return_type = derive_result_type_candidate(arena, func_node, result_name, &
             param_names, param_types)
         if (return_type%kind == 0) then
@@ -74,9 +75,10 @@ contains
         next_var_id = next_var_id + 1
     end subroutine ensure_return_type_seed
 
-    function resolve_result_variable_name(arena, func_node) result(name)
+    function resolve_result_variable_name(arena, func_node, standard_mode) result(name)
         type(ast_arena_t), intent(in) :: arena
         type(function_def_node), intent(in) :: func_node
+        logical, intent(in) :: standard_mode
         character(len=:), allocatable :: name
 
         if (allocated(func_node%result_variable)) then
@@ -86,6 +88,11 @@ contains
             end if
         end if
 
+        if (standard_mode) then
+            name = ''
+            if (allocated(func_node%name)) name = trim(func_node%name)
+            return
+        end if
         name = detect_result_name(arena, func_node)
         if (len_trim(name) == 0 .and. allocated(func_node%name)) then
             name = trim(func_node%name)

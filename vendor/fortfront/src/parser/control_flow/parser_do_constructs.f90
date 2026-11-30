@@ -4,11 +4,15 @@
 module parser_do_constructs_module
     ! Parser module for DO constructs (do loops, do while)
     use lexer_core, only: token_t, TK_EOF, TK_IDENTIFIER, TK_OPERATOR, TK_KEYWORD, &
-        TK_NEWLINE, TK_COMMENT, TK_WHITESPACE, to_lower
+        TK_NEWLINE, TK_COMMENT, TK_WHITESPACE, TK_NUMBER, to_lower
     use parser_state_module, only: parser_state_t
+    use parser_keyword_disambiguation_module, only: keyword_should_parse_as_identifier
     use parser_expressions_module, only: parse_logical_or
     use ast_arena_modern, only: ast_arena_t, link_children_to_parent
     use ast_nodes_loops, only: do_loop_node, do_while_node
+    use ast_nodes_transfer, only: continue_node
+    use ast_nodes_core      , only: assignment_node
+    use parser_label_validation_module, only: validate_statement_label
     use ast_factory_control, only: push_do_loop, push_do_while
     use parser_if_constructs_module, only: parse_if, register_parse_do_loop
     use parser_statement_callbacks_module, only: register_fallback_do_parser, &
@@ -91,6 +95,78 @@ contains
                 'END DO requires construct name "'//trim(loop_label)//'"', token)
         end if
     end subroutine consume_end_do
+
+    ! Preserve a direct numeric CONTINUE, assignment or FORMAT label on a
+    ! DO-body statement, without consuming other numeric prefixes.
+    subroutine locate_labeled_do_continue(tokens, first, last, label)
+        type(token_t), intent(in) :: tokens(:)
+        integer, intent(inout) :: first
+        integer, intent(in) :: last
+        character(len=:), allocatable, intent(out) :: label
+        character(len=:), allocatable :: label_error
+        integer :: at, j
+
+        if (tokens(first)%kind /= TK_NUMBER) return
+        at = first + 1
+        do while (at <= last)
+            if (tokens(at)%kind /= TK_WHITESPACE) exit
+            at = at + 1
+        end do
+        if (at > last) return
+        if (tokens(at)%kind /= TK_KEYWORD .and. tokens(at)%kind /= TK_IDENTIFIER) return
+        if (tokens(first)%line /= tokens(at)%line .or. &
+            tokens(first)%physical_line /= tokens(at)%physical_line) return
+        if (tokens(at)%column <= tokens(first)%column + len(tokens(first)%text)) return
+        j = at + 1
+        do while (j <= last)
+            if (tokens(j)%kind /= TK_WHITESPACE) exit
+            j = j + 1
+        end do
+        if (j <= last) then
+            if (to_lower(tokens(at)%text) == 'format' .and. &
+                tokens(j)%kind == TK_OPERATOR .and. tokens(j)%text == '(') then
+                ! Independent FORMAT verification uses the original label token.
+                if (.not. validate_statement_label(tokens(first)%text, label_error)) return
+                label = tokens(first)%text
+                first = at
+                return
+            end if
+            if (tokens(j)%kind /= TK_OPERATOR .or. tokens(j)%text /= '=') then
+                if (tokens(at)%kind /= TK_KEYWORD .or. to_lower(tokens(at)%text) /= 'continue') return
+                do j = at + 1, last
+                    select case (tokens(j)%kind)
+                    case (TK_WHITESPACE, TK_COMMENT, TK_EOF, TK_NEWLINE)
+                        cycle
+                    case default
+                        return
+                    end select
+                end do
+            else
+                if (tokens(j)%line /= tokens(at)%line .or. &
+                    tokens(j)%physical_line /= tokens(at)%physical_line) return
+            end if
+        else
+            if (tokens(at)%kind /= TK_KEYWORD .or. to_lower(tokens(at)%text) /= 'continue') return
+        end if
+        if (.not. validate_statement_label(tokens(first)%text, label_error)) return
+        label = tokens(first)%text
+        first = at
+    end subroutine locate_labeled_do_continue
+
+    subroutine attach_labeled_do_continue(arena, indices, label)
+        type(ast_arena_t), intent(inout) :: arena
+        integer, intent(in) :: indices(:)
+        character(len=*), intent(in) :: label
+
+        if (size(indices) /= 1) return
+        if (.not. arena%has_node_at(indices(1))) return
+        select type (stmt => arena%entries(indices(1))%node)
+        type is (continue_node)
+            stmt%stmt_label = label
+        type is (assignment_node)
+            if (.not. stmt%is_keyword_argument) stmt%stmt_label = label
+        end select
+    end subroutine attach_labeled_do_continue
 
     include 'parser_do_constructs_part1.inc'
     include 'parser_do_constructs_part2.inc'

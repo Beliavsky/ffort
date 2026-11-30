@@ -45,8 +45,8 @@ program test_repl_scalar_session
     bad=p;bad%expressions(bad%ne)%kind=ex_binary;bad%expressions(bad%ne)%left=bad%ne
     bad%expressions(bad%ne)%right=bad%ne;bad%expressions(bad%ne)%op='+'
     call reject(bad,'cyclic expression')
-    bad=p;bad%code(bad%nc)%items=[p%code(p%nc)%items(1),p%code(p%nc)%items(1)]
-    call reject(bad,'multiple query items')
+    bad=p;bad%code(bad%nc)%items=[(p%code(p%nc)%items(1),j=1,65)]
+    call reject(bad,'query list exceeds 64 items')
     bad=p;bad%code(bad%nc)%format='(I0)';call reject(bad,'formatted query')
     bad=p;deallocate(bad%symbols);allocate(bad%symbols(0:size(p%symbols)-1))
     bad%symbols=p%symbols;call reject(bad,'shifted symbol lower bound')

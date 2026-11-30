@@ -11,6 +11,7 @@ module parser_basic_statement_module
         extend_if_statement_end, extend_do_statement_end, &
         extend_block_statement_end
     use parser_block_statement_utils_module, only: block_construct_start
+    use parser_keyword_disambiguation_module, only: keyword_should_parse_as_identifier
     use ast_arena_modern, only: ast_arena_t
     implicit none
     private
@@ -111,6 +112,21 @@ contains
                 if (parser%is_at_end()) exit
 
                 token = parser%peek()
+                ! Named BLOCK may use a keyword as its construct name.
+                ! Dispatch before END matching and bare-keyword routing.
+                stmt_start = parser%current_token
+                construct_start = block_construct_start(parser%tokens, stmt_start)
+                if (construct_start > stmt_start) then
+                    if (to_lower(parser%tokens(construct_start)%text) == "block") then
+                        parser%current_token = construct_start
+                        direct_block_index = parse_block_construct_bridge(parser, arena)
+                        if (direct_block_index > 0) then
+                            body_indices = [body_indices, direct_block_index]
+                            stmt_count = stmt_count + 1
+                            cycle
+                        end if
+                    end if
+                end if
                 if (check_end_keyword_match(token, parser, end_keywords)) exit
 
                 nested_block_index = parse_nested_block(parser, arena, &
@@ -274,7 +290,21 @@ contains
             trimmed_keyword = trim(end_keywords(j))
             if (len_trim(trimmed_keyword) == 0) cycle
 
-            if (index(trimmed_keyword, "end ") == 1) then
+            if (trimmed_keyword == "else where") then
+                if (to_lower(token%text) /= "else") cycle
+                lookahead = parser%current_token + 1
+                do while (lookahead <= size(parser%tokens))
+                    if (parser%tokens(lookahead)%kind /= TK_WHITESPACE) exit
+                    lookahead = lookahead + 1
+                end do
+                if (lookahead <= size(parser%tokens)) then
+                    if (parser%tokens(lookahead)%kind == TK_KEYWORD .and. &
+                        to_lower(parser%tokens(lookahead)%text) == "where") then
+                        found_end = .true.
+                        return
+                    end if
+                end if
+            else if (index(trimmed_keyword, "end ") == 1) then
                 if (to_lower(token%text) == "end") then
                     suffix_keyword = &
                         adjustl(trimmed_keyword(4:len_trim(trimmed_keyword)))
@@ -299,6 +329,9 @@ contains
                     end if
                 end if
             else if (to_lower(token%text) == trimmed_keyword) then
+                if (trimmed_keyword == "case") then
+                    if (keyword_should_parse_as_identifier(token, parser)) cycle
+                end if
                 found_end = .true.
                 return
             end if

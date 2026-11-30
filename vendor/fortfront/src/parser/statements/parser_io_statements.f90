@@ -1,3 +1,4 @@
+! Local patch 0122: bind positional and named CHARACTER format expression roots safely.
 module parser_io_statements_module
     ! Parser module for I/O statement types (print, write, read)
     use, intrinsic :: iso_fortran_env, only: error_unit
@@ -36,6 +37,7 @@ contains
 
     ! Common parser preflights implied-DO controls before allocating AST nodes.
     include 'parser_io_statements_common.inc'
+    ! Connection parsers keep the primary cursor beyond nested OPEN controls.
     include 'parser_io_statements_parsers.inc'
 
 end module parser_io_statements_module

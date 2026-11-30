@@ -1,4 +1,5 @@
 module codegen_statements
+    ! Emits retained IMPLICIT REAL kind selectors and letter ranges.
     use ast_arena_modern, only: ast_arena_t
     use ast_nodes_core
     use ast_nodes_io

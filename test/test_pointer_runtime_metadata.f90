@@ -25,6 +25,13 @@ program test_pointer_runtime_metadata
         'integer,pointer::p(:)'//nl//'a=3'//nl//'call bind(a,p)'//nl// &
         'if(.not.associated(p)) error stop 1'//nl// &
         'p(1)=9'//nl//'if(a(1)/=9) error stop 2'//nl//'end'
+    character(*), parameter :: auto_owner_source='module m'//nl//'implicit none'//nl// &
+        'contains'//nl//'subroutine probe(n)'//nl//'integer,intent(in)::n'//nl// &
+        'logical,target::mask(n)'//nl//'logical,pointer::view(:)'//nl// &
+        'mask=.true.'//nl//'view=>mask(n:1:-1)'//nl// &
+        'if(size(view)/=n.or..not.all(view)) error stop 1'//nl// &
+        'end subroutine'//nl//'end module'//nl//'program main'//nl// &
+        'use m'//nl//'implicit none'//nl//'call probe(3)'//nl//'end'
     type(program_t) :: p
     type(diagnostic_t) :: d
     integer :: which,s,t,c,e,a,tests
@@ -37,7 +44,7 @@ program test_pointer_runtime_metadata
         select case(which)
         case(1); p%symbols(s)%rank=0; label='scalar POINTER declaration'
         case(2); p%symbols(s)%rank=2; label='rank-two POINTER declaration'
-        case(3); p%symbols(s)%typ=ty_logical; label='LOGICAL POINTER declaration'
+        case(3); p%symbols(s)%typ=ty_complex; label='COMPLEX POINTER declaration'
         case(4); p%symbols(s)%typ=ty_character; label='CHARACTER POINTER declaration'
         case(5); p%symbols(s)%real_kind=16; label='unsupported POINTER kind'
         case(6); p%symbols(s)%scope=-1; label='module POINTER declaration'
@@ -275,8 +282,10 @@ program test_pointer_runtime_metadata
         if(p%code(c)%op==op_pointer_assign.and.p%code(c)%symbol==s) exit
     end do
     if(c>p%nc) error stop 'pointer copy baseline association missing'
-    e=p%code(c)%a; p%expressions(e)%kind=ex_section
-    call rejected('pointer-to-pointer section target')
+    ! A whole colon section is now supported. A self-referential
+    ! stride is not a canonical bounded selector of that section.
+    e=p%code(c)%a; p%expressions(e)%kind=ex_section; p%expressions(e)%stride=e
+    call rejected('cyclic pointer-to-pointer subsection selector')
 
     call baseline(escape_source)
     p%procedures(1)%is_elemental=.true.
@@ -295,6 +304,20 @@ program test_pointer_runtime_metadata
     call baseline(escape_source)
     t=symbol_named('a',0); p%symbols(t)%is_target=.false.
     call rejected('TARGET dummy actual lacks caller TARGET backing','shareable caller backing')
+
+    do which=1,4
+        call baseline(auto_owner_source)
+        s=symbol_named('view',1)
+        t=symbol_named('mask',1)
+        c=instruction_with(op_pointer_assign); e=p%code(c)%a
+        select case(which)
+        case(1); p%symbols(t)%is_saved=.true.; label='saved automatic TARGET'
+        case(2); p%symbols(t)%lexical_block=1; label='BLOCK automatic TARGET'
+        case(3); p%symbols(s)%real_kind=8; label='nondefault LOGICAL POINTER kind'
+        case(4); p%expressions(e)%extent=1; label='forged automatic TARGET section extent'
+        end select
+        call rejected(label)
+    end do
 
     print '(a,i0,a)','PASS: ',tests,' direct-runtime POINTER metadata/lifetime rejections'
 contains

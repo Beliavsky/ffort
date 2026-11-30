@@ -62,7 +62,8 @@ program test_repl_select
         call check(.not.scalar_session_tainted(session),'invalid admission leaves healthy state')
     end do
     call value(8_int64)
-    ! At most64 alternatives in one SELECT; the65th is rejected by ordinary parse.
+    ! At most 64 alternatives per persistent SELECT, independent of the
+    ! ordinary source parser's higher bound.
     source=head//'i=64'//nl//'n=0'//nl//'select case(i)'//nl
     do j=1,64
         write(number,'(i0)')j
@@ -71,8 +72,28 @@ program test_repl_select
     call parse(source//'end select'//nl,p)
     call reset_scalar_session(session);call execute_scalar_session(session,p,d)
     call check(d%code==0,'64 alternatives');call value(64_int64)
-    d=diagnostic_t();call parse_subset(source//'case(65)'//nl//'end select'//nl//'end program p'//nl,p,d)
-    call check(d%code/=0,'65 alternatives refused')
+    call parse(source//'case(65)'//nl//'end select'//nl,q)
+    frontier=scalar_session_frontier(session)
+    d=diagnostic_t();call validate_scalar_session_program(q,d)
+    call check(d%code/=0,'65 alternatives refused by persistent admission')
+    d=diagnostic_t();call execute_scalar_session(session,q,d)
+    call check(d%code/=0,'65 alternatives refused by persistent execution')
+    call check(.not.scalar_session_tainted(session),'large SELECT admission leaves healthy state')
+    call check(scalar_session_frontier(session)==frontier,'large SELECT preserves frontier')
+    call value(64_int64)
+    ! Ordinary execution must also reject a forged 129-alternative arm,
+    ! even if its very first CASE value would match.
+    call parse(head//'i=1'//nl//'select case(i)'//nl//'case(1)'//nl// &
+        'n=1'//nl//'end select'//nl,bad)
+    do arm=1,bad%nc
+        if(bad%code(arm)%op==op_case) exit
+    end do
+    call check(arm<=bad%nc,'ordinary CASE exists')
+    j=bad%code(arm)%items(1)
+    bad%code(arm)%items=[(j,k=1,258)]
+    d=diagnostic_t();call execute_program(bad,d)
+    call check(d%code==2,'forged ordinary 129th CASE alternative refused')
+    call check(allocated(d%message),'forged limit reports runtime diagnostic')
     ! Closed control frontier is preserved across an empty SELECT.
     source=head//'i=1'//nl//'n=8'//nl//'select case(i)'//nl//'end select'//nl
     call parse(source,p);call reset_scalar_session(session);call execute_scalar_session(session,p,d)
