@@ -19,16 +19,20 @@ changes.
 - An interactive REPL with bare expression queries, retained values, source
   editing, inspection commands, and source saving and loading.
 - Batch execution and check-only validation of supported Fortran source.
-- INTEGER, REAL, LOGICAL and CHARACTER values; supported array operations through
-  rank three in batch mode; and a narrower rank-one subset in retained REPL sessions.
+- INTEGER, REAL, LOGICAL and CHARACTER values, and supported array operations through
+  rank three, in batch mode and in the default source-buffer REPL, which runs its
+  buffer as a batch program with `.run`. The persistent `--interactive` session,
+  which executes each entry immediately and retains values, supports a narrower
+  set: scalars and fixed rank-one numeric/logical arrays of up to 100,000 elements.
 - Control flow, procedures, modules, intrinsics and formatted I/O within the
   documented subset.
 - Runtime checks for undefined values, array bounds, arithmetic errors and
   execution limits.
 
 This is a development preview implementing a bounded subset of Fortran.
-Unsupported constructs are rejected. Batch execution supports more constructs
-than retained REPL sessions; consult the feature guides for exact restrictions.
+Unsupported constructs are rejected. Batch execution and the source-buffer REPL
+support more constructs than the persistent `--interactive` session; consult the
+feature guides for exact restrictions.
 
 ## Download
 
