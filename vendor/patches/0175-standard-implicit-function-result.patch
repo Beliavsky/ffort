@@ -1,0 +1,128 @@
+--- a/vendor/fortfront/src/semantic/analyzers/semantic_scope_creation.f90
++++ b/vendor/fortfront/src/semantic/analyzers/semantic_scope_creation.f90
+@@ -16,31 +16,33 @@
+ 
+ contains
+ 
+-    subroutine create_function_scope(arena, func_node, func_index, return_type, scopes)
++    subroutine create_function_scope(arena, func_node, func_index, return_type, scopes, standard_mode)
+         type(ast_arena_t), intent(inout) :: arena
+         type(function_def_node), intent(in) :: func_node
+         integer, intent(in) :: func_index
+         type(mono_type_t), intent(in) :: return_type
+         type(scope_stack_t), intent(inout) :: scopes
++        logical, intent(in) :: standard_mode
+         character(len=:), allocatable :: func_name
+ 
+         func_name = select_function_name(func_node)
+         call scopes%enter_function(func_name)
+         call register_function_scope_details(arena, func_node, func_index, func_name, &
+-            return_type, scopes)
++            return_type, scopes, standard_mode)
+     end subroutine create_function_scope
+ 
+     subroutine register_function_scope_details(arena, func_node, func_index, &
+-            func_name, return_type, scopes)
++            func_name, return_type, scopes, standard_mode)
+         type(ast_arena_t), intent(inout) :: arena
+         type(function_def_node), intent(in) :: func_node
+         integer, intent(in) :: func_index
+         character(len=*), intent(in) :: func_name
+         type(mono_type_t), intent(in) :: return_type
+         type(scope_stack_t), intent(inout) :: scopes
++        logical, intent(in) :: standard_mode
+         character(len=:), allocatable :: result_name
+ 
+-        result_name = resolve_scope_result_name(arena, func_node, func_name)
++        result_name = resolve_scope_result_name(arena, func_node, func_name, standard_mode)
+         call register_result_symbols(scopes, result_name, func_name, return_type)
+         call update_function_metadata(arena, func_index, result_name, return_type)
+     end subroutine register_function_scope_details
+@@ -56,10 +58,11 @@
+         name = 'anonymous_function'
+     end function select_function_name
+ 
+-    function resolve_scope_result_name(arena, func_node, func_name) result(name)
++    function resolve_scope_result_name(arena, func_node, func_name, standard_mode) result(name)
+         type(ast_arena_t), intent(in) :: arena
+         type(function_def_node), intent(in) :: func_node
+         character(len=*), intent(in) :: func_name
++        logical, intent(in) :: standard_mode
+         character(len=:), allocatable :: name
+ 
+         if (allocated(func_node%result_variable)) then
+@@ -69,6 +72,12 @@
+             end if
+         end if
+ 
++        ! Standard Fortran's implicit result is the function's name, even
++        ! when all its assignments occur inside a conditional or a loop.
++        if (standard_mode) then
++            name = func_name
++            return
++        end if
+         name = detect_result_name(arena, func_node)
+         if (len_trim(name) == 0) then
+             if (len_trim(func_name) > 0) then
+--- a/vendor/fortfront/src/semantic/analyzers/semantic_function_inference.f90
++++ b/vendor/fortfront/src/semantic/analyzers/semantic_function_inference.f90
+@@ -26,17 +26,18 @@
+ contains
+ 
+     function determine_function_return_type(arena, func_node, param_names, &
+-            param_types, next_var_id) &
++            param_types, next_var_id, standard_mode) &
+             result(return_type)
+         type(ast_arena_t), intent(in) :: arena
+         type(function_def_node), intent(in) :: func_node
+         character(len=64), allocatable, intent(in) :: param_names(:)
+         type(mono_type_t), allocatable, intent(in) :: param_types(:)
+         integer, intent(inout) :: next_var_id
++        logical, intent(in) :: standard_mode
+         type(mono_type_t) :: return_type
+         character(len=:), allocatable :: result_name
+ 
+-        result_name = resolve_result_variable_name(arena, func_node)
++        result_name = resolve_result_variable_name(arena, func_node, standard_mode)
+         return_type = derive_result_type_candidate(arena, func_node, result_name, &
+             param_names, param_types)
+         if (return_type%kind == 0) then
+@@ -74,9 +75,10 @@
+         next_var_id = next_var_id + 1
+     end subroutine ensure_return_type_seed
+ 
+-    function resolve_result_variable_name(arena, func_node) result(name)
++    function resolve_result_variable_name(arena, func_node, standard_mode) result(name)
+         type(ast_arena_t), intent(in) :: arena
+         type(function_def_node), intent(in) :: func_node
++        logical, intent(in) :: standard_mode
+         character(len=:), allocatable :: name
+ 
+         if (allocated(func_node%result_variable)) then
+@@ -86,6 +88,11 @@
+             end if
+         end if
+ 
++        if (standard_mode) then
++            name = ''
++            if (allocated(func_node%name)) name = trim(func_node%name)
++            return
++        end if
+         name = detect_result_name(arena, func_node)
+         if (len_trim(name) == 0 .and. allocated(func_node%name)) then
+             name = trim(func_node%name)
+--- a/vendor/fortfront/src/semantic/analyzers/semantic_analyzer_infer_type_locals_part2.inc
++++ b/vendor/fortfront/src/semantic/analyzers/semantic_analyzer_infer_type_locals_part2.inc
+@@ -13,9 +13,10 @@
+             call analyze_function_parameters(arena, expr, param_types, param_names, &
+                                              this%scopes, this%next_var_id)
+             return_type = determine_function_return_type(arena, expr, param_names, &
+-                                                         param_types, this%next_var_id)
++                                                         param_types, this%next_var_id, &
++                                                         this%input_mode == INPUT_MODE_STANDARD)
+             call create_function_scope(arena, expr, node_index, return_type, &
+-                                       this%scopes)
++                                       this%scopes, this%input_mode == INPUT_MODE_STANDARD)
+ 
+             ! Enforce PURE/ELEMENTAL body restrictions (F2008 C1283)
+             call validate_pure_procedure(arena, expr%body_indices, &

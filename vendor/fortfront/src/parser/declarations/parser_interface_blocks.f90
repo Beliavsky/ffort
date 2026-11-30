@@ -24,7 +24,7 @@ module parser_interface_blocks_module
     public :: set_interface_procedure_parser
 
     abstract interface
-        function interface_proc_parser_t(parser, arena, prefix_buffer) result(proc_idx)
+        recursive function interface_proc_parser_t(parser, arena, prefix_buffer) result(proc_idx)
             import :: parser_state_t, ast_arena_t, parser_prefix_buffer_t
             type(parser_state_t), intent(inout) :: parser
             type(ast_arena_t), intent(inout) :: arena
@@ -37,7 +37,7 @@ module parser_interface_blocks_module
 
 contains
 
-    function parse_interface_block(parser, arena, prefix_buffer, is_abstract) &
+    recursive function parse_interface_block(parser, arena, prefix_buffer, is_abstract) &
             result(interface_index)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -89,7 +89,7 @@ contains
             operator_symbol=operator_symbol)
     end function parse_interface_block
 
-    logical function try_parse_interface_procedure(parser, arena, prefix_buffer, &
+    recursive logical function try_parse_interface_procedure(parser, arena, prefix_buffer, &
             token, is_abstract, stmt_index) result(handled)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -158,7 +158,7 @@ contains
             "ABSTRACT INTERFACE block; it must be in a generic module interface.")
     end subroutine reject_module_procedure_in_abstract
 
-    function parse_interface_procedure(parser, arena, prefix_buffer) &
+    recursive function parse_interface_procedure(parser, arena, prefix_buffer) &
             result(proc_index)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena

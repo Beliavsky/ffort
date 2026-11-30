@@ -45,7 +45,6 @@
     integer function find_contains_procedure_start(tokens, pos) result(proc_pos)
         type(token_t), intent(in) :: tokens(:)
         integer, intent(in) :: pos
-        integer :: i
         character(len=:), allocatable :: lowered
 
         proc_pos = 0
@@ -61,24 +60,12 @@
             return
         end if
 
-        if (.not. token_may_prefix_procedure(lowered)) return
-
-        do i = pos + 1, size(tokens)
-            select case (tokens(i)%kind)
-            case (TK_WHITESPACE)
-                cycle
-            case (TK_COMMENT, TK_NEWLINE, TK_EOF)
-                return
-            case (TK_KEYWORD, TK_IDENTIFIER)
-                lowered = to_lower(trim(tokens(i)%text))
-                if (lowered == "subroutine" .or. lowered == "function") then
-                    proc_pos = i
-                end if
-                return
-            case default
-                return
-            end select
-        end do
+        if (token_may_prefix_procedure(lowered) .or. is_intrinsic_type_keyword(lowered) .or. &
+            is_procedure_attribute_keyword(lowered)) then
+            proc_pos = find_procedure_keyword_after_prefix(tokens, pos)
+        else if (lowered == "type" .or. lowered == "class") then
+            if (is_type_spec_prefix(tokens, pos)) proc_pos = find_procedure_keyword_after_prefix(tokens, pos)
+        end if
     end function find_contains_procedure_start
 
     logical function token_may_prefix_procedure(lowered) result(is_prefix)

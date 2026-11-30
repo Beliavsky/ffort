@@ -14,14 +14,15 @@ program test_iso_integer_availability
     integer::family,mutation,checks,e
     integer(int64)::expected
     checks=0
-    do family=1,2
+    do family=1,3
         select case(family)
-        case(1);remote='int8';expected=-1
-        case(2);remote='int16';expected=-1
+        case(1);remote='int8';expected=-2
+        case(2);remote='int16';expected=-2
+        case(3);remote='real128';expected=-1
         end select
         source='program p'//nl//'use,intrinsic::iso_fortran_env,only:local=>'//remote//nl// &
             'implicit none'//nl//'end program'
-        do mutation=0,37
+        do mutation=0,38
             call parse_subset(source,p,d)
             call expect(d%code==0,'parse baseline')
             call expect(p%ns==1,'one import symbol')
@@ -64,6 +65,7 @@ program test_iso_integer_availability
             case(35);s%upper_bound3=0
             case(36);s%scope=1
             case(37);s%scope=-1
+            case(38);s%constant_value%i=merge(-2_int64,-1_int64,expected==-1_int64)
             end select
             end associate
             call verify_frontend(source,p,d)

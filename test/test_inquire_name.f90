@@ -140,8 +140,8 @@ source='module m'//nl//'contains'//nl//'subroutine q(iu,nm)'//nl// &
 call parse_subset(source,p,d);call expect(d%code==0,'transitive function parse')
 call verify_frontend(source,p,d);call expect(d%code==0,'transitive source accepted before execution')
 inputs(1)=input_unit_t(unit=17,data='alpha'//nl,name=file_name)
-call execute_program(p,d,input_units=inputs);call expect(d%code/=0,'transitive ordinary function effect rejected')
-call expect(inputs(1)%position==1.and..not.inputs(1)%endfile,'transitive failure cursor unchanged')
+call execute_program(p,d,input_units=inputs);call expect(d%code==0,'transitive ordinary NAME inquiry admitted')
+call expect(inputs(1)%position==1.and..not.inputs(1)%endfile,'transitive inquiry cursor unchanged')
 ! Charge name copy/padding on the INQUIRE line before the output commit.
 source='program p'//nl//'integer::iu'//nl//'character(1000)::nm'//nl// &
  'iu=17'//nl//'inquire(unit=iu,name=nm)'//nl//'end program'

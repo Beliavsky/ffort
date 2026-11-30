@@ -90,7 +90,7 @@ program test_class_frontend
         case(19);p%code(w)%op=op_write_internal
         case(20);p%derived_types(1)%binding_lines(1)=999
         case(21);p%derived_types(1)%write_line=999
-        case(22);p%derived_types(1)%nbindings=17
+        case(22);p%derived_types(1)%nbindings=max_type_bindings+1
         end select
         call verify_frontend(source,p,d)
         if(which==1.and.d%code/=0) then

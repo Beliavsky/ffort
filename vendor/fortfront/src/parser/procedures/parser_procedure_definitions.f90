@@ -8,7 +8,7 @@ module parser_procedure_definitions_module
         parse_function_result_clause, parse_parameter_list, &
         merge_parameter_attributes_if_needed, ensure_recursive_prefix, &
         parse_subroutine_header, parse_bind_c_clause
-    use parser_procedure_definition_bodies_module, only: parse_procedure_body, &
+    use parser_procedure_definition_bodies_module, only: parse_procedure_body, parse_scoped_procedure_body, &
         parse_interface_body
     use parser_interface_blocks_module, only: parse_interface_block, &
         set_interface_procedure_parser
@@ -33,7 +33,7 @@ contains
         end if
     end subroutine init_interface_procedure_parser
 
-    function parse_interface_procedure_impl(parser, arena, prefix_buffer) &
+    recursive function parse_interface_procedure_impl(parser, arena, prefix_buffer) &
             result(proc_index)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -56,7 +56,7 @@ contains
         end if
     end function parse_interface_procedure_impl
 
-    function parse_interface_subroutine(parser, arena, prefix_buffer) &
+    recursive function parse_interface_subroutine(parser, arena, prefix_buffer) &
             result(sub_index)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -91,7 +91,7 @@ contains
             bind_c_clause=bind_c_clause)
     end function parse_interface_subroutine
 
-    function parse_interface_function(parser, arena, prefix_buffer) &
+    recursive function parse_interface_function(parser, arena, prefix_buffer) &
             result(func_index)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -223,10 +223,10 @@ contains
         call parse_subroutine_header(parser, subroutine_name, line, column)
         call parse_parameter_list(parser, arena, param_indices)
         call parse_bind_c_clause(parser, bind_c_clause)
-        call parse_procedure_body(parser, arena, subroutine_name, "subroutine", &
+        call parse_scoped_procedure_body(parser, arena, subroutine_name, "subroutine", &
             body_indices, infer_recursive_from_body, &
             parse_function_proc=parse_function_definition, &
-            parse_subroutine_proc=parse_subroutine_definition)
+            parse_subroutine_proc=parse_subroutine_definition, formal_indices=param_indices)
 
         call merge_parameter_attributes_if_needed(arena, param_indices, &
             body_indices)

@@ -1,9 +1,9 @@
 module parser_declarations_multi_module
-    use lexer_core, only: token_t, TK_IDENTIFIER, TK_KEYWORD
+    use lexer_core, only: token_t, TK_IDENTIFIER, TK_KEYWORD, TK_COMMENT
     use parser_state_module, only: parser_state_t
     use ast_arena_modern, only: ast_arena_t
     use parser_declarations_core_module, only: skip_declaration_separator, &
-        procedure_decl_has_attributes
+        procedure_decl_has_attributes, parse_entity_character_length, apply_entity_character_length
     use parser_declarations_construction_module, only: handle_complex_initializer, &
         add_single_declaration, &
         emit_multi_declaration
@@ -31,7 +31,7 @@ contains
         character(len=64), allocatable :: var_names(:)
         integer, allocatable :: per_var_dims(:, :)
         logical, allocatable :: has_dims(:)
-        integer, allocatable :: init_indices(:)
+        integer, allocatable :: init_indices(:), lengths(:)
         integer :: var_count
         logical :: has_any_initializer
         logical :: split_individual
@@ -59,13 +59,13 @@ contains
         end block
 
         call initialize_multi_state(var_names, per_var_dims, has_dims, &
-            init_indices)
+            init_indices, lengths)
         call collect_multi_variable_data(parser, arena, type_spec, var_names, &
-            per_var_dims, has_dims, init_indices, &
+            per_var_dims, has_dims, init_indices, lengths, &
             var_count, has_any_initializer)
         call finalize_multi_declaration( &
             arena, type_spec, attr_info, var_names, per_var_dims, has_dims, &
-            init_indices, var_count, has_any_initializer, decl_indices, &
+            init_indices, lengths, var_count, has_any_initializer, decl_indices, &
             split_individual)
 
         ! Set line numbers on created declaration nodes
@@ -85,18 +85,19 @@ contains
     end function parse_multi_declaration
 
     subroutine initialize_multi_state(var_names, per_var_dims, has_dims, &
-            init_indices)
+            init_indices, lengths)
         character(len=64), allocatable, intent(out) :: var_names(:)
         integer, allocatable, intent(out) :: per_var_dims(:, :)
         logical, allocatable, intent(out) :: has_dims(:)
-        integer, allocatable, intent(out) :: init_indices(:)
+        integer, allocatable, intent(out) :: init_indices(:), lengths(:)
         integer, parameter :: initial_capacity = 4
         integer, parameter :: max_dim_slots = 10
 
         allocate (var_names(initial_capacity))
         allocate (per_var_dims(initial_capacity, max_dim_slots))
         allocate (has_dims(initial_capacity))
-        allocate (init_indices(initial_capacity))
+        allocate (init_indices(initial_capacity), lengths(initial_capacity))
+        lengths = -1
         var_names = ""
         per_var_dims = 0
         has_dims = .false.
@@ -105,7 +106,7 @@ contains
 
     subroutine collect_multi_variable_data(parser, arena, type_spec, var_names, &
             per_var_dims, has_dims, &
-            init_indices, var_count, &
+            init_indices, lengths, var_count, &
             has_any_initializer)
         type(parser_state_t), intent(inout) :: parser
         type(ast_arena_t), intent(inout) :: arena
@@ -113,7 +114,7 @@ contains
         character(len=64), allocatable, intent(inout) :: var_names(:)
         integer, allocatable, intent(inout) :: per_var_dims(:, :)
         logical, allocatable, intent(inout) :: has_dims(:)
-        integer, allocatable, intent(inout) :: init_indices(:)
+        integer, allocatable, intent(inout) :: init_indices(:), lengths(:)
         integer, intent(out) :: var_count
         logical, intent(out) :: has_any_initializer
         integer :: capacity
@@ -124,6 +125,14 @@ contains
         capacity = size(var_names)
 
         do while (.not. parser%is_at_end())
+            token = parser%peek()
+            ! Normalized free-form continuations keep comment trivia but drop
+            ! the continued physical newlines. At an entity boundary the
+            ! comment is not a declarator; never skip a logical newline.
+            do while (token%kind == TK_COMMENT .and. .not. parser%is_at_end())
+                token = parser%consume()
+                token = parser%peek()
+            end do
             token = parser%consume()
             ! Fortran reserves no words, so a declared entity may be spelled
             ! with one: `real(dp) :: distance, parameter, source(2)` is legal
@@ -137,7 +146,7 @@ contains
             var_count = var_count + 1
             if (var_count > capacity) then
                 call expand_multi_state(var_names, per_var_dims, has_dims, &
-                    init_indices, capacity)
+                    init_indices, lengths, capacity)
             end if
 
             var_names(var_count) = token%text
@@ -147,6 +156,7 @@ contains
 
             call parse_multi_variable_dimensions(parser, arena, per_var_dims, &
                 has_dims, var_count)
+            call parse_entity_character_length(parser, type_spec, lengths(var_count))
             call parse_multi_variable_initializer(parser, arena, type_spec, &
                 init_indices(var_count), &
                 has_any_initializer)
@@ -157,16 +167,16 @@ contains
     end subroutine collect_multi_variable_data
 
     subroutine expand_multi_state(var_names, per_var_dims, has_dims, &
-            init_indices, capacity)
+            init_indices, lengths, capacity)
         character(len=64), allocatable, intent(inout) :: var_names(:)
         integer, allocatable, intent(inout) :: per_var_dims(:, :)
         logical, allocatable, intent(inout) :: has_dims(:)
-        integer, allocatable, intent(inout) :: init_indices(:)
+        integer, allocatable, intent(inout) :: init_indices(:), lengths(:)
         integer, intent(inout) :: capacity
         character(len=64), allocatable :: new_names(:)
         integer, allocatable :: new_dims(:, :)
         logical, allocatable :: new_has(:)
-        integer, allocatable :: new_init(:)
+        integer, allocatable :: new_init(:), new_lengths(:)
         integer :: new_capacity
         integer :: dim_slots
 
@@ -176,7 +186,9 @@ contains
         allocate (new_names(new_capacity))
         allocate (new_dims(new_capacity, dim_slots))
         allocate (new_has(new_capacity))
-        allocate (new_init(new_capacity))
+        allocate (new_init(new_capacity), new_lengths(new_capacity))
+        new_lengths = -1
+        new_lengths(:capacity) = lengths(:capacity)
 
         new_names = ""
         new_dims = 0
@@ -191,6 +203,7 @@ contains
         call move_alloc(new_names, var_names)
         call move_alloc(new_dims, per_var_dims)
         call move_alloc(new_has, has_dims)
+        call move_alloc(new_lengths, lengths)
         call move_alloc(new_init, init_indices)
 
         capacity = new_capacity
@@ -292,7 +305,7 @@ contains
 
     subroutine finalize_multi_declaration(arena, type_spec, attr_info, &
             var_names, per_var_dims, has_dims, &
-            init_indices, var_count, &
+            init_indices, lengths, var_count, &
             has_any_initializer, decl_indices, force_individual)
         type(ast_arena_t), intent(inout) :: arena
         type(type_specifier_t), intent(in) :: type_spec
@@ -300,7 +313,7 @@ contains
         character(len=64), allocatable, intent(inout) :: var_names(:)
         integer, allocatable, intent(inout) :: per_var_dims(:, :)
         logical, allocatable, intent(inout) :: has_dims(:)
-        integer, allocatable, intent(inout) :: init_indices(:)
+        integer, allocatable, intent(inout) :: init_indices(:), lengths(:)
         integer, intent(in) :: var_count
         logical, intent(in) :: has_any_initializer
         integer, allocatable, intent(out) :: decl_indices(:)
@@ -312,11 +325,11 @@ contains
             return
         end if
 
-        if (force_individual .or. requires_individual_declarations( &
+        if (force_individual .or. any(lengths(:var_count) >= 0) .or. requires_individual_declarations( &
             has_dims, has_any_initializer, var_count)) then
             call emit_individual_declarations( &
                 arena, type_spec, attr_info, var_names, per_var_dims, has_dims, &
-                init_indices, var_count, decl_indices)
+                init_indices, lengths, var_count, decl_indices)
         else
             decl_index = emit_multi_declaration( &
                 arena, type_spec, attr_info, var_names(1:var_count))
@@ -331,26 +344,29 @@ contains
 
     subroutine emit_individual_declarations(arena, type_spec, attr_info, &
             var_names, per_var_dims, has_dims, &
-            init_indices, var_count, decl_indices)
+            init_indices, lengths, var_count, decl_indices)
         type(ast_arena_t), intent(inout) :: arena
         type(type_specifier_t), intent(in) :: type_spec
         type(declaration_attribute_info_t), intent(in) :: attr_info
         character(len=64), allocatable, intent(inout) :: var_names(:)
         integer, allocatable, intent(inout) :: per_var_dims(:, :)
         logical, allocatable, intent(inout) :: has_dims(:)
-        integer, allocatable, intent(inout) :: init_indices(:)
+        integer, allocatable, intent(inout) :: init_indices(:), lengths(:)
         integer, intent(in) :: var_count
         integer, allocatable, intent(out) :: decl_indices(:)
+        type(type_specifier_t) :: entity_spec
         integer :: i
         integer, allocatable :: var_dims(:)
 
         allocate (decl_indices(var_count))
 
         do i = 1, var_count
+            entity_spec = type_spec
+            if (lengths(i) >= 0) call apply_entity_character_length(entity_spec, lengths(i))
             if (has_dims(i)) then
                 call extract_variable_dimensions(per_var_dims, i, var_dims)
                 decl_indices(i) = add_single_declaration( &
-                    arena, type_spec, attr_info, var_names(i), &
+                    arena, entity_spec, attr_info, var_names(i), &
                     init_indices(i), .true., var_dims)
                 if (allocated(var_dims)) then
                     block
@@ -360,7 +376,7 @@ contains
                 end if
             else
                 decl_indices(i) = add_single_declaration( &
-                    arena, type_spec, attr_info, var_names(i), &
+                    arena, entity_spec, attr_info, var_names(i), &
                     init_indices(i), .false.)
             end if
         end do

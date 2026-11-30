@@ -168,7 +168,7 @@ program test_rank_three_vectors
      case(3);e%dims=0_int64
      case(4);e%triplet=.true.
      case(5);e%left=0;e%left2=0;e%left3=0
-     case(6);e%right3=1
+     case(6);e%right3=g ! A self-reference is invalid; scalar triplet bounds are now supported.
      case(7);e%third=1
      case(8);e%real_kind=16
      end select

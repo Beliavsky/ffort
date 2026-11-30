@@ -4,9 +4,10 @@
 ! Source save/load does not execute code; .vars inspects retained scalar state.
 module fi_repl
     use, intrinsic :: iso_fortran_env, only: int64, input_unit, output_unit, error_unit, iostat_end, iostat_eor
+    use fi_version, only: checkpoint_version
     use fi_repl_files, only: save_repl_source, load_repl_source, parse_repl_path
     use fi_limits, only: max_source_bytes
-    use fi_ir, only: program_t, diagnostic_t, value_t, ty_integer, ty_real, ty_logical, ty_character
+    use fi_ir, only: program_t, diagnostic_t, value_t, lower, ty_integer, ty_real, ty_logical, ty_character, ty_complex
     use fi_parser, only: parse_subset
     use fi_frontend, only: verify_frontend
     use fi_runtime, only: execute_program, scalar_session_t, reset_scalar_session, &
@@ -14,6 +15,8 @@ module fi_repl
     use fi_repl_editor, only: edit_repl_body, list_repl_body
     use fi_runtime, only: scalar_session_tainted, grow_scalar_session
     use fi_repl_growth_source,only:stage_scalar_declaration
+    use fi_runtime,only:standard_input_t
+    use fi_standard_input,only:read_standard_input_record,standard_input_unusable,standard_input_at_end,reset_standard_input_adapter
     implicit none
     private
     public :: run_repl
@@ -34,6 +37,7 @@ contains
         logical :: prompts,banner,ended,too_long,layout_frozen,nonresumable,defer
         logical :: edit_requires_run,handled,must_gate,completed_ok
         type(scalar_session_t) :: session
+        call reset_standard_input_adapter()
         status=0; steps=1000000_int64; prompts=.true.; banner=.true.
         if(present(max_steps)) steps=max_steps
         if(present(show_prompt)) prompts=show_prompt
@@ -56,7 +60,8 @@ contains
         body=''; nlines=0; layout_frozen=.false.; nonresumable=.false.; edit_requires_run=.false.
         call reset_scalar_session(session)
         if(banner) then
-            write(output_unit,'(a)',iostat=ios) 'FortFront source-buffer REPL. Enter Fortran body lines; .help for commands.'
+            write(output_unit,'(a)',iostat=ios) 'FortFront source-buffer REPL '//checkpoint_version// &
+                '. Enter Fortran body lines; .help for commands.'
             if(ios/=0) then
                 status=2; return
             end if
@@ -88,6 +93,11 @@ contains
                 cycle
             end if
             command=trim(adjustl(line(:n)))
+            if(initial_implicit_none(command,body))then
+                status=0
+                if(ended)return
+                cycle
+            end if
             if(command=='.save'.or.index(command,'.save ')==1) then
                 path='';message=''
                 if(len(command)>5)call parse_repl_path(command(7:),path,message)
@@ -174,6 +184,7 @@ contains
                     'After execution, one fresh plain INTEGER/REAL/LOGICAL :: name may be hoisted without replay.', &
                     'Other declarations stay frozen. Growth refuses continued specifications. Constructors: at most 256 items.', &
                     'EOF does not run/save. .run resets state. Source files are not runtime-state snapshots.', &
+                    'READ(*) consumes following input records only during explicit .run; repeating .run requests fresh input.', &
                     'Limits: 4096 bytes per line, 10000 body lines, 1048576 total source bytes.'
                 if(ios/=0) then
                     status=2; return
@@ -192,6 +203,10 @@ contains
                 else
                     call run_buffer(source,steps,session,layout_frozen,nonresumable,status,completed_ok)
                     if(completed_ok)edit_requires_run=.false.
+                    if(standard_input_unusable())then
+                        status=2;return
+                    end if
+                    if(standard_input_at_end())return
                 end if
                 deallocate(source)
             case default
@@ -309,6 +324,7 @@ contains
         logical,intent(out)::completed_ok
         type(program_t)::prog
         type(diagnostic_t)::diag,admission
+        type(standard_input_t)::standard_input
         completed_ok=.false.
         call compile_buffer(source,prog,diag)
         if(diag%code/=0) then
@@ -319,7 +335,8 @@ contains
         call reset_scalar_session(session)
         frozen=.false.; nonresumable=admission%code/=0
         if(nonresumable) then
-            call execute_program(prog,diag,max_steps=steps,program_name='<repl>')
+            standard_input%reader=>read_standard_input_record
+            call execute_program(prog,diag,max_steps=steps,program_name='<repl>',standard_input=standard_input)
         else
             call execute_scalar_session(session,prog,diag,max_steps=steps)
             frozen=diag%code==0
@@ -572,6 +589,7 @@ contains
                 select case(prog%symbols(i)%typ)
                 case(ty_integer);type_name='INTEGER'
                 case(ty_real);type_name='REAL'
+                case(ty_complex);type_name='COMPLEX'
                 case(ty_logical);type_name='LOGICAL'
                 case(ty_character);type_name='CHARACTER'
                 end select
@@ -609,6 +627,9 @@ contains
                             write(output_unit,'(a,1x,i0)',iostat=ios)trim(label),value%i
                         case(ty_real)
                             write(output_unit,'(a,1x,g0)',iostat=ios)trim(label),value%r
+                        case(ty_complex)
+                            write(output_unit,'(a,1x,a,g0,a,g0,a)',iostat=ios)trim(label), &
+                                '(',real(value%c),',',aimag(value%c),')'
                         case(ty_logical)
                             write(output_unit,'(a,1x,l1)',iostat=ios)trim(label),value%l
                         end select
@@ -629,6 +650,9 @@ contains
                     write(output_unit,'(a,i0)',iostat=ios) trim(prog%symbols(i)%name)//' = ',value%i
                 case(ty_real)
                     write(output_unit,'(a,g0)',iostat=ios) trim(prog%symbols(i)%name)//' = ',value%r
+                case(ty_complex)
+                    write(output_unit,'(a,a,g0,a,g0,a)',iostat=ios)trim(prog%symbols(i)%name)//' = ', &
+                        '(',real(value%c),',',aimag(value%c),')'
                 case(ty_logical)
                     write(output_unit,'(a,l1)',iostat=ios) trim(prog%symbols(i)%name)//' = ',value%l
                 case(ty_character)
@@ -676,7 +700,7 @@ contains
         logical::valid
         call normalize_query(expression,clean_expression,valid)
         if(.not.valid) then
-            call repl_error('query must be one balanced expression without statement separators',status); return
+            call repl_error('query must be 1 to 64 balanced expressions without statement separators',status); return
         end if
         if(len(header)+len(body)+len(footer)+len(clean_expression)+12>max_source_bytes) then
             call repl_error('query exceeds source byte limit',status); return
@@ -695,7 +719,7 @@ contains
         if(ios/=0) then
             call repl_error('cannot allocate query source',status); status=2; return
         end if
-        query_source=header//body//'print *, ('//clean_expression//')'//achar(10)//footer
+        query_source=header//body//'print *, '//clean_expression//achar(10)//footer
         call compile_buffer(query_source,query,diag)
         if(diag%code==0) call validate_scalar_session_query(query,base%nc,diag)
         ! Both forms have passed admission before any pending source has effects.
@@ -707,13 +731,42 @@ contains
         call report_diagnostic(diag,status)
     end subroutine
 
+    logical function initial_implicit_none(command,body) result(redundant)
+        character(*),intent(in)::command,body
+        character(:),allocatable::spec,line
+        integer::i,last,start,finish
+        redundant=.false.;last=len_trim(command)
+        i=index(command,'!');if(i>0)last=i-1
+        spec=lower(trim(adjustl(command(:last))))
+        do i=1,len(spec)
+            if(spec(i:i)==achar(9))spec(i:i)=' '
+        end do
+        if(len(spec)<13)return
+        if(spec(:9)/='implicit ')return
+        if(trim(adjustl(spec(10:)))/='none')return
+        ! Only an initial specification is redundant. Never consume a line
+        ! inside a continued declaration or an executable construct.
+        start=1
+        do while(start<=len(body))
+            finish=index(body(start:),achar(10))
+            if(finish==0)then
+                line=trim(adjustl(body(start:)));start=len(body)+1
+            else
+                line=trim(adjustl(body(start:start+finish-2)));start=start+finish
+            end if
+            if(len(line)==0)cycle
+            if(line(1:1)/='!')return
+        end do
+        redundant=.true.
+    end function
+
     subroutine normalize_query(line,expression,valid)
         character(*),intent(in)::line
         character(:),allocatable,intent(out)::expression
         logical,intent(out)::valid
         character::quote,c
-        integer::i,depth,last
-        valid=.false.;expression='';quote=' ';depth=0;last=len_trim(line);i=1
+        integer::i,depth,brackets,last,start,items
+        valid=.false.;expression='';quote=' ';depth=0;brackets=0;last=len_trim(line);i=1;start=1;items=0
         do while(i<=last)
             c=line(i:i)
             if(quote/=' ') then
@@ -738,15 +791,26 @@ contains
                 case(')')
                     depth=depth-1
                     if(depth<0)return
+                case('[')
+                    brackets=brackets+1
+                case(']')
+                    brackets=brackets-1
+                    if(brackets<0)return
                 case(',')
-                    if(depth==0)return
+                    if(depth==0.and.brackets==0)then
+                        if(len_trim(line(start:i-1))==0.or.items>=63)return
+                        expression=expression//'('//trim(line(start:i-1))//'), &'//achar(10)//'& '
+                        items=items+1;start=i+1
+                    end if
                 end select
             end if
             i=i+1
         end do
-        if(quote/=' '.or.depth/=0)return
-        expression=trim(line(:last))
-        valid=len_trim(expression)>0
+        if(quote/=' '.or.depth/=0.or.brackets/=0)return
+        if(start>last)return
+        if(len_trim(line(start:last))==0)return
+        expression=expression//'('//trim(line(start:last))//')'
+        valid=.true.
     end subroutine
 
     function first_word(line) result(word)

@@ -288,7 +288,10 @@ contains
                 if (depth == 0) exit
             end select
 
-            call append_token(tokens, token)
+            ! A continued selector can contain retained comment tokens.
+            ! They are trivia, not part of the CHARACTER length expression;
+            ! TK_STRING tokens (including literal exclamation marks) stay intact.
+            if (token%kind /= TK_COMMENT) call append_token(tokens, token)
             token = parser%consume()
 
             select case (token%text)

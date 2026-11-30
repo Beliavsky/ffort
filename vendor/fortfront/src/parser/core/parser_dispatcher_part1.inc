@@ -62,7 +62,17 @@
         type(token_t), intent(in) :: tokens(:), first_token
         integer, intent(out) :: stmt_index
         character(len=:), allocatable :: lowered_keyword
+        integer :: construct_pos
 
+        ! Keyword-spelled names must precede ordinary keyword dispatch.
+        construct_pos = block_construct_start(parser%tokens, parser%current_token)
+        if (construct_pos > parser%current_token) then
+            if (to_lower(parser%tokens(construct_pos)%text) == "block") then
+                parser%current_token = construct_pos
+                stmt_index = route_control_flow(parser, arena)
+                return
+            end if
+        end if
         lowered_keyword = to_lower(trim(first_token%text))
         if (try_dispatch_io_keyword(parser, arena, lowered_keyword, stmt_index)) &
             return
@@ -275,7 +285,11 @@
         case ("nullify")
             stmt_index = parse_nullify_statement(parser, arena)
         case ("continue")
-            stmt_index = parse_continue_statement(parser, arena)
+            if (keyword_should_parse_as_identifier(first_token, parser)) then
+                stmt_index = parse_assignment_or_expression(parser, arena)
+            else
+                stmt_index = parse_continue_statement(parser, arena)
+            end if
         case ("end")
             stmt_index = parse_end_statement(parser, arena)
         case default

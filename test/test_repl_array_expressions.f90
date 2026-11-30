@@ -28,8 +28,11 @@ call inspect_scalar_session(s,14,v,defined,d);call check(defined.and.v%l,'any')
 call inspect_scalar_session(s,15,v,defined,d);call check(defined.and..not.v%l,'all')
 t=s;oldfrontier=scalar_session_frontier(s)
 call parse(body//'print *,sum(a),a'//nl,q)
-! Ordinary appended PRINT can have several items; ephemeral query is exactly one.
-call validate_scalar_session_query(q,p%nc,d);call check(d%code/=0,'multi item query rejected')
+! User-approved expression lists also permit a scalar reduction plus an array.
+call validate_scalar_session_query(q,p%nc,d);call check(d%code==0,'multi item query admitted')
+call execute_scalar_session(s,q,d,commit=.false.)
+call check(d%code==0.and.scalar_session_frontier(s)==oldfrontier,'multi item query retains frontier')
+call array_i(1,[-3_int64,-6_int64,-9_int64],'multi item query preserves array values')
 call parse(body//'print *,sum(a)'//nl,q)
 call execute_scalar_session(s,q,d,commit=.false.);call check(d%code==0,'sum readonly query')
 call execute_scalar_session(s,q,d,commit=.false.);call check(d%code==0,'repeated sum readonly query')

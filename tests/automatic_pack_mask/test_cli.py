@@ -1,0 +1,25 @@
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+parse = argparse.ArgumentParser()
+parse.add_argument("--candidate", required=True)
+parse.add_argument("--gnu", required=True)
+args = parse.parse_args()
+source = Path(__file__).with_name("case.f90").read_text()
+
+with tempfile.TemporaryDirectory() as tmp:
+    def run(*argv):
+        return subprocess.run(argv, cwd=tmp, capture_output=True, text=True, timeout=60)
+
+    path = Path(tmp, "test.f90")
+    path.write_text(source)
+    g = run(args.gnu, "-std=f2018", "-fcheck=all", path, "-o", "gnu")
+    assert g.returncode == 0, g
+    g, f = run("./gnu"), run(args.candidate, path)
+    assert g.returncode == f.returncode == 0 and g.stdout == f.stdout, (g, f)
+    assert f.stdout.split() == ["3","3","7","2","0"], f
+    path.write_text(source.replace("mask(size(input))","mask(size(input)+1)"))
+    f = run(args.candidate, "--check", path)
+    assert f.returncode != 0 and "pack" in f.stderr.lower(), f

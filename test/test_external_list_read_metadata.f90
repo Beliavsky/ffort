@@ -110,7 +110,14 @@ program test_external_list_read_metadata
             case(3);q%procedures(k)%is_subroutine=.false.;q%procedures(k)%has_impure_prefix=.false.
             end select
             if(q%code(j)%op==op_read_external)then
-                call expect(.not.valid_external_read(q,q%code(j)),'READ effect metadata fails')
+                if(which==3)then
+                    call expect(valid_external_read(q,q%code(j)),'ordinary-function READ effect permitted')
+                    d=diagnostic_t();call verify_frontend(scoped,q,d)
+                    call expect(d%code==1.and.allocated(d%message),'forged procedure kind source binding fails')
+                    if(index(d%message,'duplicate procedure or kind differs')==0)error stop 'wrong kind diagnostic'
+                else
+                    call expect(.not.valid_external_read(q,q%code(j)),'READ effect metadata fails')
+                end if
             else
                 call expect(.not.valid_backspace(q,q%code(j)),'BACKSPACE effect metadata fails')
             end if

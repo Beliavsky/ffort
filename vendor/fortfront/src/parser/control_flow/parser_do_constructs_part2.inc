@@ -57,6 +57,7 @@
             integer, allocatable :: temp_body_indices(:)
             type(token_t) :: token
             integer :: stmt_start, stmt_end, j, token_count, next_index
+            character(len=:), allocatable :: direct_continue_label
             integer :: block_end, do_pos, nested_index
             logical :: handled_block
             type(token_t), allocatable, target :: stmt_tokens(:)
@@ -90,8 +91,27 @@
 
                 ! As in counted DO, SELECT must consume the parent stream.
                 ! A header-only slice loses CASE bodies and their nested DOs.
+                ! BLOCK must consume the parent stream, including named forms.
+                ! Header-only slicing loses its local declarations and terminator.
+                next_index = block_construct_start(parser%tokens, stmt_start)
+                if (next_index > 0) then
+                    if (to_lower(parser%tokens(next_index)%text) == 'block') then
+                        parser%current_token = next_index
+                        nested_index = parse_block_construct(parser, arena)
+                        if (nested_index > 0) then
+                            temp_body_indices = [temp_body_indices, nested_index]
+                            cycle
+                        end if
+                    end if
+                end if
                 nested_index = 0
                 if (token%kind == TK_KEYWORD) then
+                    if (to_lower(trim(token%text)) == 'where') then
+                        if (.not. keyword_should_parse_as_identifier(token, parser)) then
+                            nested_index = parse_where_construct(parser, arena)
+                            if (nested_index == 0) parser%current_token = stmt_start
+                        end if
+                    end if
                     if (to_lower(trim(token%text)) == 'select') then
                         next_index = skip_trivia_tokens(parser%tokens, stmt_start + 1)
                         if (next_index <= size(parser%tokens)) then
@@ -204,6 +224,7 @@
                 end if
 
                 if (stmt_end >= stmt_start) then
+                    call locate_labeled_do_continue(parser%tokens, stmt_start, stmt_end, direct_continue_label)
                     token_count = stmt_end - stmt_start + 1
                     allocate (stmt_tokens(token_count + 1))
                     stmt_tokens(1:token_count) = parser%tokens(stmt_start:stmt_end)
@@ -221,6 +242,8 @@
                                                                   loop_index, &
                                                                   callbacks, &
                                                                   parent_parser=parser)
+                        if (allocated(direct_continue_label)) &
+                            call attach_labeled_do_continue(arena, stmt_indices, direct_continue_label)
 
                         do n = 1, size(stmt_indices)
                             if (stmt_indices(n) > 0) then

@@ -58,6 +58,23 @@ contains
         kw_pos = 0
         if (stmt_start < 1 .or. stmt_start > size(all_tokens)) return
 
+        ! Fortran keywords are not reserved: END: BLOCK and BLOCK: BLOCK
+        ! are named constructs. Recognize the name before keyword dispatch.
+        if (all_tokens(stmt_start)%kind == TK_IDENTIFIER .or. &
+            all_tokens(stmt_start)%kind == TK_KEYWORD) then
+            colon_pos = next_significant(all_tokens, stmt_start + 1)
+            if (colon_pos <= size(all_tokens)) then
+                if (all_tokens(colon_pos)%text == ":") then
+                    candidate = next_significant(all_tokens, colon_pos + 1)
+                    if (candidate <= size(all_tokens)) then
+                        if (is_block_construct_keyword(all_tokens(candidate))) &
+                            kw_pos = candidate
+                    end if
+                    return
+                end if
+            end if
+        end if
+
         if (is_block_construct_keyword(all_tokens(stmt_start))) then
             ! Unless it is being assigned to. `block = registry%blocks(i)`
             ! names a variable, and treating it as a construct sends the
@@ -137,7 +154,7 @@ contains
 
         integer :: pos
         integer :: depth
-        integer :: closer_end
+        integer :: closer_end, following
         character(len=:), allocatable :: construct
         character(len=:), allocatable :: token_lower
 
@@ -159,6 +176,13 @@ contains
         do while (pos <= size(all_tokens))
             if (all_tokens(pos)%kind == TK_KEYWORD) then
                 token_lower = trim(to_lower(all_tokens(pos)%text))
+                following = next_significant(all_tokens, pos + 1)
+                if (following <= size(all_tokens)) then
+                    if (all_tokens(following)%text == ":") then
+                        pos = pos + 1
+                        cycle
+                    end if
+                end if
                 closer_end = construct_terminator_end(all_tokens, pos, construct)
                 if (closer_end > 0) then
                     depth = depth - 1
@@ -215,7 +239,8 @@ contains
         end do
 
         if (name_index <= size(all_tokens)) then
-            if (all_tokens(name_index)%kind == TK_IDENTIFIER) then
+            if (all_tokens(name_index)%kind == TK_IDENTIFIER .or. &
+                all_tokens(name_index)%kind == TK_KEYWORD) then
                 extended_end = name_index
             end if
         end if

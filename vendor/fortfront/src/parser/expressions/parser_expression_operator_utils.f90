@@ -19,6 +19,7 @@ module parser_expression_operator_utils_module
 
     integer, parameter, public :: PREC_RANGE = 10
     integer, parameter, public :: PREC_ASSIGNMENT = 15
+    integer, parameter, public :: PREC_DEFINED_BINARY = 19
     integer, parameter, public :: PREC_LOGICAL_EQV = 20
     integer, parameter, public :: PREC_LOGICAL_OR = 30
     integer, parameter, public :: PREC_LOGICAL_AND = 40
@@ -112,7 +113,7 @@ contains
             end if
             if (.not. is_defined_op) return
             entry%symbol = token%text
-            entry%precedence = PREC_LOGICAL_EQV - 1
+            entry%precedence = PREC_DEFINED_BINARY
         end select
 
         entry%token_line = token%line

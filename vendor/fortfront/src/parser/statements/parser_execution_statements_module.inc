@@ -111,8 +111,16 @@
                 end if
             end if
 
-            ! After potentially consuming label, check for end program again
+            ! Keep a labeled END PROGRAM as a terminal no-op. The label
+            ! verifier still binds this to the original END token and scope.
             if (token%kind == TK_KEYWORD .and. end_program_encountered(token)) then
+                if (allocated(stmt_label)) then
+                    stmt_index = push_continue(arena, token%line, token%column)
+                    if (stmt_index > 0) then
+                        arena%entries(stmt_index)%node%stmt_label = stmt_label
+                        call append_statement(stmt_index, body_indices)
+                    end if
+                end if
                 call consume_end_program(parser, program_name)
                 exit
             end if
@@ -653,7 +661,16 @@
                 case ("entry")
                     stmt_index = parse_entry_statement(parser_ref, arena_ref)
                 case ("continue")
-                    stmt_index = parse_continue_statement(parser_ref, arena_ref)
+                    block
+                        type(token_t) :: current_token
+                        current_token = parser_ref%peek()
+                        if (keyword_should_parse_as_identifier(current_token, parser_ref)) then
+                            call parse_assignment_statement(parser_ref, arena_ref, stmt_index, &
+                                additional_execution_indices)
+                        else
+                            stmt_index = parse_continue_statement(parser_ref, arena_ref)
+                        end if
+                    end block
                 case ("cycle")
                     block
                         type(token_t) :: current_token
@@ -903,7 +920,11 @@
                     stmt_index = parse_goto_statement(parser_ref, arena_ref)
                 end if
             else if (lowered_identifier == "continue") then
-                stmt_index = parse_continue_statement(parser_ref, arena_ref)
+                if (keyword_should_parse_as_identifier(current_token, parser_ref)) then
+                    stmt_index = parse_identifier_assignment(parser_ref, arena_ref)
+                else
+                    stmt_index = parse_continue_statement(parser_ref, arena_ref)
+                end if
             else
                 stmt_index = parse_identifier_assignment(parser_ref, arena_ref)
             end if

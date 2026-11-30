@@ -48,9 +48,24 @@
             is_control_specifier
         type(token_t) :: token
         integer :: saved_pos
+        type(parser_state_t) :: lookahead
+        logical :: starts_expression
 
         format_expr_index = 0
         saved_pos = parser%current_token
+        token = parser%peek()
+        starts_expression = token%kind == TK_OPERATOR .and. token%text == "("
+        if (token%kind == TK_IDENTIFIER .or. token%kind == TK_KEYWORD) then
+            lookahead = parser
+            token = lookahead%consume()
+            call skip_io_trivia(lookahead)
+            token = lookahead%peek()
+            starts_expression = token%kind == TK_OPERATOR .and. token%text == "("
+        end if
+        if (starts_expression) then
+            format_expr_index = parse_comparison(parser, arena)
+            return
+        end if
 
         call parse_format_specifier(parser, format_spec, is_control_specifier)
         if (allocated(format_spec)) then
@@ -95,16 +110,19 @@
         end do
     end subroutine skip_io_trivia
 
-    logical function parse_keyworded_format_clause(parser, format_spec) &
+    logical function parse_keyworded_format_clause(parser, arena, format_spec, format_expr_index) &
         result(found)
         type(parser_state_t), intent(inout) :: parser
+        type(ast_arena_t), intent(inout) :: arena
         character(len=:), allocatable, intent(out) :: format_spec
+        integer, intent(out) :: format_expr_index
 
         type(parser_state_t) :: checkpoint
         type(token_t) :: token
         integer :: clause_line
 
         found = .false.
+        format_expr_index = 0
         clause_line = 0
 
         checkpoint = parser
@@ -122,7 +140,12 @@
         token = checkpoint%consume()
 
         call skip_io_trivia(checkpoint)
-        call parse_format_specifier(checkpoint, format_spec)
+        call parse_positional_format(checkpoint, arena, format_spec, format_expr_index)
+        if (format_expr_index > 0) then
+            parser%current_token = checkpoint%current_token
+            found = .true.
+            return
+        end if
         if (.not. allocated(format_spec)) return
         if (len(format_spec) == 0) then
             write (error_unit, *) &
@@ -376,6 +399,7 @@
         if (token%kind /= TK_OPERATOR .or. token%text /= "(") return
         if (.not. has_io_implied_do_control(parser)) return
         line = token%line
+        if (token%physical_line > 0) line = token%physical_line
         column = token%column
         token = parser%consume()  ! consume (
 

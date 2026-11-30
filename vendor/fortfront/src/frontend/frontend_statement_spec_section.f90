@@ -3,9 +3,9 @@ module frontend_statement_spec_section
     use ast_arena_modern, only: ast_arena_t
     use ast_nodes_core, only: assignment_node, call_or_subscript_node, &
         identifier_node
-    use ast_nodes_data, only: declaration_node
+    use ast_nodes_data, only: declaration_node, parameter_declaration_node
     use ast_nodes_misc, only: blank_line_node, comment_node, contains_node, &
-        data_statement_node, directive_node, &
+        data_statement_node, directive_node, interface_block_node, &
         implicit_statement_node, import_statement_node, &
         include_statement_node, intrinsic_statement_node, &
         namelist_statement_node, statement_function_node, &
@@ -155,7 +155,11 @@ contains
             type is (declaration_node)
             declaration_indices = [declaration_indices, stmt_index]
             return
-            type is (use_statement_node)
+            type is (parameter_declaration_node)
+            return
+        type is (interface_block_node)
+            return
+        type is (use_statement_node)
             return
             type is (implicit_statement_node)
             return

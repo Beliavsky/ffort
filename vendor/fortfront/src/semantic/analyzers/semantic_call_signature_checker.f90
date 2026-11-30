@@ -243,7 +243,8 @@ contains
             type is (subroutine_def_node)
             call validate_call_against_interface(arena, errors, stmt%name, &
                 stmt%arg_indices, iface%param_indices, iface%body_indices, &
-                is_elemental_prefix(iface%prefix_keywords))
+                is_elemental_prefix(iface%prefix_keywords), &
+                sequence_elements=.not. is_elemental_prefix(iface%prefix_keywords))
         class default
             return
         end select

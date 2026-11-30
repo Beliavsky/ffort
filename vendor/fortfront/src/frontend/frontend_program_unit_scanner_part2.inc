@@ -407,12 +407,14 @@
         integer, intent(in) :: unit_start
         character(len=*), intent(in) :: unit_type
         integer, intent(out) :: unit_end
-        integer :: i, interface_nesting, prev_idx
-        logical :: opens_interface
-        character(len=:), allocatable :: lowered
+        integer :: i, interface_nesting, prev_idx, before, after, head
+        logical :: opens_interface, in_contains, at_start, ignored_interface
+        character(len=:), allocatable :: lowered, child_kind, statement_kind
 
         unit_end = unit_start
         interface_nesting = 0
+        in_contains = .false.
+        child_kind = ""
         do i = unit_start + 1, size(tokens)
             if (tokens(i)%kind == TK_EOF) then
                 unit_end = i - 1
@@ -421,8 +423,50 @@
             else if (tokens(i)%kind == TK_KEYWORD .or. &
                      tokens(i)%kind == TK_IDENTIFIER) then
                 lowered = to_lower(trim(tokens(i)%text))
+                before = i - 1
+                do while (before >= unit_start)
+                    if (tokens(before)%kind /= TK_WHITESPACE) exit
+                    before = before - 1
+                end do
+                at_start = .false.
+                if (before >= unit_start) then
+                    at_start = tokens(before)%kind == TK_NEWLINE .or. tokens(before)%text == ";"
+                end if
+                if (interface_nesting == 0 .and. at_start) then
+                    if (lowered == "contains" .and. len(child_kind) == 0) then
+                        after = i + 1
+                        do while (after <= size(tokens))
+                            if (tokens(after)%kind /= TK_WHITESPACE) exit
+                            after = after + 1
+                        end do
+                        if (after <= size(tokens)) then
+                            if (tokens(after)%kind == TK_NEWLINE .or. tokens(after)%kind == TK_COMMENT .or. &
+                                tokens(after)%text == ";") in_contains = .true.
+                        end if
+                    else if (in_contains .and. len(child_kind) == 0) then
+                        call classify_unit_type(tokens, i, statement_kind, head, ignored_interface)
+                        if (statement_kind == "subroutine" .or. statement_kind == "function") child_kind = statement_kind
+                    end if
+                    if (len(child_kind) > 0) then
+                        if (lowered == "end" // child_kind) then
+                            child_kind = ""
+                            cycle
+                        end if
+                        if (lowered == "end" .and. i < size(tokens)) then
+                            if (token_is_word_at(tokens, i+1, child_kind) .or. &
+                                tokens(i+1)%kind == TK_NEWLINE .or. tokens(i+1)%kind == TK_COMMENT .or. &
+                                tokens(i+1)%kind == TK_EOF .or. tokens(i+1)%text == ";") then
+                                child_kind = ""
+                                cycle
+                            end if
+                        end if
+                    end if
+                end if
                 opens_interface = .false.
-                if (lowered == "interface" .and. interface_nesting == 0) then
+                if (lowered == "interface" .and. (interface_nesting == 0 .or. at_start)) then
+                    ! A procedure declared in an interface can itself declare
+                    ! a dummy procedure in a nested interface. Count both
+                    ! levels so its END SUBROUTINE cannot close the outer unit.
                     ! "end interface" closes a block, it never opens one
                     opens_interface = .true.
                     prev_idx = find_prev_nontrivial_index(tokens, i)
@@ -477,14 +521,28 @@
         integer, intent(out) :: unit_end
         integer :: i, nesting_level
         integer :: next_pos
-        integer :: name_pos
+        integer :: name_pos, previous_pos, proc_start, proc_end
+        logical :: in_contains_section
         character(len=:), allocatable :: keyword_text
         character(len=:), allocatable :: next_keyword
 
         unit_end = unit_start
         nesting_level = 1
+        in_contains_section = .false.
+        proc_end = 0
 
         do i = unit_start + 1, size(tokens)
+            if (i <= proc_end) cycle
+            if (token_starts_structural_contains(tokens, i)) in_contains_section = .true.
+            if (in_contains_section) then
+                proc_start = find_contains_procedure_start(tokens, i)
+                if (proc_start > 0) then
+                    keyword_text = to_lower(trim(tokens(proc_start)%text))
+                    call handle_procedure_unit(tokens, proc_start, keyword_text, proc_end)
+                    unit_end = proc_end
+                    cycle
+                end if
+            end if
             if (tokens(i)%kind == TK_EOF) then
                 unit_end = i - 1
                 exit
@@ -494,6 +552,21 @@
                 case ("program")
                     nesting_level = nesting_level + 1
                 case ("end")
+                    ! END used as an EXIT/BLOCK construct name is not a bare
+                    ! program terminator. Require a statement-start position.
+                    if (.not. token_is_first_on_line(tokens, i)) then
+                        previous_pos = i - 1
+                        do while (previous_pos >= 1)
+                            if (tokens(previous_pos)%kind /= TK_WHITESPACE) exit
+                            previous_pos = previous_pos - 1
+                        end do
+                        if (previous_pos >= 1) then
+                            if (tokens(previous_pos)%text /= ";") then
+                                if (tokens(previous_pos)%kind /= TK_NUMBER) cycle
+                                if (.not. token_is_first_on_line(tokens, previous_pos)) cycle
+                            end if
+                        end if
+                    end if
                     next_pos = i + 1
                     do while (next_pos <= size(tokens))
                         select case (tokens(next_pos)%kind)

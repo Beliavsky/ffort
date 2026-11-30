@@ -261,19 +261,21 @@ program test_external_read_runtime
     do which=1,27
         q=p
         select case(which)
-        case(1);q%code(pc)%a=0
+        case(1);q%code(pc)%a=-1
         case(2);q%code(pc)%a=q%ne+1
         case(3);q%code(pc)%b=-1
         case(4);q%code(pc)%b=q%ne+1
         case(5);q%code(pc)%b=u
         case(6);deallocate(q%code(pc)%items)
-        case(7);q%code(pc)%items=[integer::]
+        ! Zero-item advancing READ is a valid record skip; a forged ADVANCE
+        ! expression without its mode is not a valid READ control.
+        case(7);q%code(pc)%advance_expr=u
         case(8);q%code(pc)%items=[e,e]
         case(9);q%code(pc)%items=[0]
         case(10);q%code(pc)%items=[q%ne+1]
         case(11);q%code(pc)%items=[u]
         case(12);q%code(pc)%format='*'
-        case(13);q%code(pc)%format='(a4)'
+        case(13);q%code(pc)%format='(a0)'
         case(14);q%code(pc)%format_expr=u
         case(15);q%code(pc)%advance_mode=1
         case(16);q%code(pc)%symbol=1
@@ -332,7 +334,7 @@ contains
         if(allocated(inputs)) deallocate(inputs)
         allocate(inputs(count))
         do k=1,count
-            inputs(k)=input_unit_t(unit=k,data='')
+            inputs(k)=input_unit_t(unit=k+10,data='')
         end do
     end subroutine
     subroutine one_input(data)

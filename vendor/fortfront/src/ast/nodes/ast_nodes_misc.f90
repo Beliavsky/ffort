@@ -4,7 +4,7 @@ module ast_nodes_misc
     implicit none
     private
 
-    ! Miscellaneous AST nodes
+    ! Miscellaneous AST nodes, including named IMPLICIT REAL kind evidence
 
     ! Comment node
     type, extends(ast_node), public :: comment_node

@@ -23,6 +23,11 @@ program test_isnan_intrinsic
         'logical::answer'//nl//'answer=isnan(1d0)'//nl//'contains'//nl// &
         'logical function isnan(x)'//nl//'real(8),intent(in)::x'//nl//'isnan=.true.'//nl// &
         'end function'//nl//'end program'
+    character(*),parameter::finite='program p'//nl// &
+        'use, intrinsic :: ieee_arithmetic, only: ieee_is_finite'//nl// &
+        'implicit none'//nl//'logical::answer'//nl// &
+        'answer=ieee_is_finite(1.25_8)'//nl// &
+        'if(.not.answer) error stop 1'//nl//'end program'
     type(program_t)::p,q
     type(diagnostic_t)::d
     type(compiler_frontend_options_t)::opts
@@ -113,7 +118,30 @@ program test_isnan_intrinsic
     end do
     if(seen/=1) error stop 'producer ISNAN missing'
     checks=checks+1
-    print *,'PASS: ISNAN metadata, empty/inquiry, finite-policy and producer checks:',checks
+    call parse_subset(finite,p,d);call okay('IEEE_IS_FINITE parse')
+    call verify_frontend(finite,p,d);call okay('IEEE_IS_FINITE adapter')
+    call execute_program(p,d);call okay('IEEE_IS_FINITE runtime');checks=checks+3
+    do g=1,p%ne
+        if(p%expressions(g)%kind==ex_call.and.p%expressions(g)%op=='ieee_is_finite') exit
+    end do
+    if(g>p%ne) error stop 'IEEE_IS_FINITE call absent'
+    child=p%expressions(g)%args(1)
+    do j=1,4
+        q=p
+        select case(j)
+        case(1);q%expressions(g)%symbol=0
+        case(2);q%expressions(g)%real_kind=8
+        case(3);q%expressions(child)%value%r=ieee_value(0.0_real64,ieee_quiet_nan)
+        case(4);q%expressions(child)%value%r=ieee_value(0.0_real64,ieee_positive_inf)
+        end select
+        d=diagnostic_t();call execute_program(q,d)
+        if(d%code/=2) error stop 'IEEE_IS_FINITE bypassed validated binding or finite-value policy'
+        if(j>2)then
+            if(index(d%message,'non-finite')==0) error stop 'IEEE_IS_FINITE missing finite-value rejection'
+        end if
+        checks=checks+1
+    end do
+    print *,'PASS: ISNAN and IEEE_IS_FINITE metadata and finite-value-policy checks:',checks
 contains
     integer function find_isnan(prog) result(found)
         type(program_t),intent(in)::prog

@@ -13,9 +13,10 @@
             call analyze_function_parameters(arena, expr, param_types, param_names, &
                                              this%scopes, this%next_var_id)
             return_type = determine_function_return_type(arena, expr, param_names, &
-                                                         param_types, this%next_var_id)
+                                                         param_types, this%next_var_id, &
+                                                         this%input_mode == INPUT_MODE_STANDARD)
             call create_function_scope(arena, expr, node_index, return_type, &
-                                       this%scopes)
+                                       this%scopes, this%input_mode == INPUT_MODE_STANDARD)
 
             ! Enforce PURE/ELEMENTAL body restrictions (F2008 C1283)
             call validate_pure_procedure(arena, expr%body_indices, &

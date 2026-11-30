@@ -146,7 +146,11 @@ contains
             token = peek_use_token(parser)
             if (parse_generic_spec_entry(parser)) return
             if (token%kind == TK_IDENTIFIER .or. &
-                (token%kind == TK_KEYWORD .and. to_lower(token%text) == "procedure")) then
+                (token%kind == TK_KEYWORD .and. &
+                 (to_lower(token%text) == "procedure" .or. &
+                  to_lower(token%text) == "double" .or. &
+                  to_lower(token%text) == "default" .or. &
+                  to_lower(token%text) == "rank"))) then
                 token = parser%consume()
                 local_name = trimmed_or_empty(token%text)
 
@@ -155,7 +159,11 @@ contains
                     token = parser%consume() ! consume '=>'
                     token = peek_use_token(parser)
                     if (token%kind == TK_IDENTIFIER .or. &
-                (token%kind == TK_KEYWORD .and. to_lower(token%text) == "procedure")) then
+                (token%kind == TK_KEYWORD .and. &
+                 (to_lower(token%text) == "procedure" .or. &
+                  to_lower(token%text) == "double" .or. &
+                  to_lower(token%text) == "default" .or. &
+                  to_lower(token%text) == "rank"))) then
                         token = parser%consume()
                         remote_name = trimmed_or_empty(token%text)
                         call append_rename_pair(local_name, remote_name)

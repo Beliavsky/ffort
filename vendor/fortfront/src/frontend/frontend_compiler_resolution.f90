@@ -27,6 +27,8 @@ module frontend_compiler_resolution
     integer, parameter, public :: BINDING_ASSOCIATE_NAME = 10
     ! Intrinsic-module array constants have no source declaration AST node.
     integer, parameter, public :: BINDING_INTRINSIC_ARRAY = 11
+    integer, parameter, public :: BINDING_INTRINSIC_PROCEDURE = 12
+    integer, parameter, public :: BINDING_INTRINSIC_SCALAR = 13
 
     integer, parameter, public :: ASSOCIATION_NONE = 0
     integer, parameter, public :: ASSOCIATION_DIRECT = 1
@@ -53,6 +55,7 @@ module frontend_compiler_resolution
     public :: get_scope_statement_indices
     public :: resolve_name_in_scope
     public :: resolve_name_at_node
+    public :: declared_function_result_name
     public :: resolve_identifier_binding
     public :: find_module_index
     ! Association-aware lookups used by the scope collision validator (#2888).
@@ -406,7 +409,9 @@ contains
             type is (use_statement_node)
                 call resolve_from_use_statement(arena, node, name, binding)
                 if (binding%found) then
-                    if (binding%binding_kind == BINDING_INTRINSIC_ARRAY) then
+                    if (binding%binding_kind == BINDING_INTRINSIC_ARRAY .or. &
+                        binding%binding_kind == BINDING_INTRINSIC_PROCEDURE .or. &
+                        binding%binding_kind == BINDING_INTRINSIC_SCALAR) then
                         binding%node_index = indices(i)
                         binding%scope_node_index = scope_node_index
                     end if
@@ -423,13 +428,15 @@ contains
         type(declaration_binding_t), intent(out) :: binding
         character(len=:), allocatable :: remote_name
         character(len=:), allocatable :: module_name
+        logical :: renamed
 
         call clear_binding(binding)
         if (.not. allocated(node%module_name)) return
         module_name = trim(node%module_name)
         if (len_trim(module_name) == 0) return
 
-        if (find_rename_remote(node, name, remote_name)) then
+        renamed = find_rename_remote(node, name, remote_name)
+        if (renamed) then
             ! The local alias owns the reference; its remote spelling is not
             ! implicitly imported by an unrestricted renaming USE.
         else if (node%has_only) then
@@ -452,9 +459,33 @@ contains
                 binding%binding_kind = BINDING_INTRINSIC_ARRAY
             end if
         end if
+        ! Standard unit constants are scalar default INTEGER, but have no
+        ! declaration node in this source arena. Preserve their authenticated
+        ! USE identity so elemental generic resolution never guesses a rank
+        ! or type from a later inferred call occurrence.
+        if (same_name(module_name, 'iso_fortran_env') .and. &
+            (same_name(remote_name, 'output_unit') .or. &
+             same_name(remote_name, 'input_unit') .or. &
+             same_name(remote_name, 'error_unit')) .and. .not. node%is_non_intrinsic) then
+            if (node%is_intrinsic .or. .not. source_module_precedes_use(arena, node)) then
+                binding%found = .true.
+                binding%binding_kind = BINDING_INTRINSIC_SCALAR
+            end if
+        end if
+        ! A bounded intrinsic-module procedure has a USE identity, not an
+        ! ordinary declaration node or a globally available intrinsic name.
+        if (same_name(module_name, 'ieee_arithmetic') .and. &
+            same_name(remote_name, 'ieee_is_finite') .and. node%has_only .and. &
+            .not. node%is_non_intrinsic) then
+            if (node%is_intrinsic .or. .not. source_module_precedes_use(arena, node)) then
+                binding%found = .true.
+                binding%binding_kind = BINDING_INTRINSIC_PROCEDURE
+            end if
+        end if
         if (.not. binding%found) then
             if (node%is_intrinsic) return
-            call resolve_module_export(arena, module_name, remote_name, binding)
+            call resolve_module_export(arena, module_name, remote_name, node%line, &
+                                       .not. renamed, binding)
         end if
 
         if (.not. binding%found) return
@@ -478,10 +509,13 @@ contains
         end select
     end function source_module_precedes_use
 
-    subroutine resolve_module_export(arena, module_name, name, binding)
+    subroutine resolve_module_export(arena, module_name, name, use_line, &
+                                     allow_procedure_reexport, binding)
         type(ast_arena_t), intent(in) :: arena
         character(len=*), intent(in) :: module_name
         character(len=*), intent(in) :: name
+        integer, intent(in) :: use_line
+        logical, intent(in) :: allow_procedure_reexport
         type(declaration_binding_t), intent(out) :: binding
         integer :: module_index
 
@@ -489,11 +523,201 @@ contains
         module_index = find_module_index(arena, module_name)
         if (module_index <= 0) return
         call resolve_local_binding(arena, module_index, name, binding)
+        if (.not. binding%found .and. allow_procedure_reexport) then
+            call resolve_direct_renamed_integer_parameter(arena, module_index, name, use_line, binding)
+            if (.not. binding%found) &
+                call resolve_direct_procedure_reexport(arena, module_index, name, use_line, binding)
+        end if
         if (.not. binding%found) return
         if (.not. module_binding_is_public(arena, module_index, name)) then
             call clear_binding(binding)
         end if
     end subroutine resolve_module_export
+
+    ! Follow one explicit ONLY rename of one directly declared public scalar
+    ! integer PARAMETER. Keep its original declaration and scope as its identity.
+    ! No recursive module export probe or wildcard association enters this path.
+    subroutine resolve_direct_renamed_integer_parameter(arena, facade_index, name, use_line, binding)
+        type(ast_arena_t), intent(in) :: arena
+        integer, intent(in) :: facade_index, use_line
+        character(len=*), intent(in) :: name
+        type(declaration_binding_t), intent(out) :: binding
+        type(declaration_binding_t), allocatable :: locals(:)
+        integer :: j, k, i, named_public, origin, match, d
+        character(len=:), allocatable :: remote, type_name, message
+
+        call clear_binding(binding)
+        if (.not. arena%has_node_at(facade_index)) return
+        origin = 0
+        select type (facade => arena%entries(facade_index)%node)
+        type is (module_node)
+            if (facade%line >= use_line .or. .not. allocated(facade%declaration_indices)) return
+            named_public = 0
+            do j = 1, size(facade%declaration_indices)
+                i = facade%declaration_indices(j)
+                if (.not. arena%has_node_at(i)) cycle
+                select type (vis => arena%entries(i)%node)
+                type is (visibility_statement_node)
+                    if (.not. vis%has_list .or. .not. allocated(vis%names)) cycle
+                    do k = 1, size(vis%names)
+                        if (.not. allocated(vis%names(k)%s)) cycle
+                        if (.not. same_name(vis%names(k)%s, name)) cycle
+                        if (vis%is_private .or. named_public /= 0) return
+                        named_public = i
+                    end do
+                end select
+            end do
+            if (named_public == 0) return
+
+            do j = 1, size(facade%declaration_indices)
+                i = facade%declaration_indices(j)
+                if (.not. arena%has_node_at(i)) cycle
+                select type (u => arena%entries(i)%node)
+                type is (use_statement_node)
+                    if (.not. u%has_only) return
+                    if (list_contains(u%only_list, name)) return
+                    if (.not. allocated(u%rename_list)) cycle
+                    if (mod(size(u%rename_list), 2) /= 0) return
+                    do k = 1, size(u%rename_list), 2
+                        if (.not. allocated(u%rename_list(k)%s) .or. &
+                            .not. allocated(u%rename_list(k + 1)%s)) return
+                        if (.not. same_name(u%rename_list(k)%s, name)) cycle
+                        if (origin /= 0 .or. u%is_intrinsic .or. .not. allocated(u%module_name)) return
+                        origin = find_module_index(arena, u%module_name)
+                        if (.not. arena%has_node_at(origin) .or. origin == facade_index) return
+                        if (arena%get_node_line(origin) >= facade%line) return
+                        remote = trim(u%rename_list(k + 1)%s)
+                    end do
+                end select
+            end do
+        end select
+        if (origin == 0) return
+        if (.not. allocated(remote)) return
+        if (same_name(remote, name) .or. len_trim(remote) == 0) return
+        if (.not. module_binding_is_public(arena, origin, remote)) return
+        call get_scope_bindings(arena, origin, locals, message)
+        if (len_trim(message) /= 0) return
+        match = 0
+        do j = 1, size(locals)
+            if (.not. same_name(locals(j)%name, remote)) cycle
+            if (match /= 0 .or. locals(j)%binding_kind /= BINDING_NAMED_CONSTANT) return
+            if (locals(j)%scope_node_index /= origin) return
+            match = j
+        end do
+        if (match == 0) return
+        d = locals(match)%declaration_node_index
+        if (.not. arena%has_node_at(d)) return
+        select type (decl => arena%entries(d)%node)
+        type is (declaration_node)
+            if (decl%is_array .or. .not. decl%is_parameter .or. .not. decl%has_initializer .or. &
+                .not. allocated(decl%type_name)) return
+            type_name = trim(adjustl(decl%type_name))
+            if (len(type_name) < 7) return
+            if (.not. same_name(type_name(:7), 'integer')) return
+            if (len(type_name) > 7) then
+                if (type_name(8:8) /= '(') return
+            end if
+            binding = locals(match)
+        end select
+    end subroutine resolve_direct_renamed_integer_parameter
+
+    ! Recognize only explicit, same-name PUBLIC exports of a directly declared
+    ! ordinary procedure. A facade does not own a second declaration. Resolve
+    ! the origin locally (not via resolve_module_export or resolve_use_binding)
+    ! so no chain or wildcard origin can become a proof of ownership.
+    subroutine resolve_direct_procedure_reexport(arena, facade_index, name, use_line, binding)
+        type(ast_arena_t), intent(in) :: arena
+        integer, intent(in) :: facade_index, use_line
+        character(len=*), intent(in) :: name
+        type(declaration_binding_t), intent(out) :: binding
+        type(declaration_binding_t) :: direct, origin_binding
+        integer :: j, k, i, named_public, origin, slot_count
+        character(len=:), allocatable :: remote
+
+        call clear_binding(binding)
+        if (.not. arena%has_node_at(facade_index)) return
+        select type (facade => arena%entries(facade_index)%node)
+        type is (module_node)
+            if (facade%line >= use_line .or. .not. allocated(facade%declaration_indices)) return
+            named_public = 0
+            do j = 1, size(facade%declaration_indices)
+                i = facade%declaration_indices(j)
+                if (.not. arena%has_node_at(i)) cycle
+                select type (vis => arena%entries(i)%node)
+                type is (visibility_statement_node)
+                    if (.not. vis%has_list .or. .not. allocated(vis%names)) cycle
+                    do k = 1, size(vis%names)
+                        if (.not. allocated(vis%names(k)%s)) cycle
+                        if (.not. same_name(vis%names(k)%s, name)) cycle
+                        if (vis%is_private .or. named_public /= 0) return
+                        named_public = i
+                    end do
+                end select
+            end do
+            if (named_public == 0) return
+
+            do j = 1, size(facade%declaration_indices)
+                i = facade%declaration_indices(j)
+                if (.not. arena%has_node_at(i)) cycle
+                select type (u => arena%entries(i)%node)
+                type is (use_statement_node)
+                    ! A wildcard in the facade may inject competing names,
+                    ! including implicit transitive ones outside this proof.
+                    if (.not. u%has_only) return
+                    if (find_rename_remote(u, name, remote)) return
+                    if (.not. allocated(u%only_list)) cycle
+                    slot_count = 0
+                    do k = 1, size(u%only_list)
+                        if (.not. allocated(u%only_list(k)%s)) return
+                        if (same_name(u%only_list(k)%s, name)) slot_count = slot_count + 1
+                    end do
+                    if (slot_count == 0) cycle
+                    if (slot_count /= 1 .or. u%is_intrinsic .or. .not. allocated(u%module_name)) return
+                    origin = find_module_index(arena, u%module_name)
+                    if (.not. arena%has_node_at(origin) .or. origin == facade_index) return
+                    call resolve_direct_public_procedure(arena, origin, name, facade%line, direct)
+                    if (.not. direct%found) return
+                    if (origin_binding%found) then
+                        if (origin_binding%declaration_node_index /= direct%declaration_node_index .or. &
+                            origin_binding%scope_node_index /= direct%scope_node_index) return
+                    else
+                        origin_binding = direct
+                    end if
+                end select
+            end do
+        end select
+        if (origin_binding%found) binding = origin_binding
+    end subroutine resolve_direct_procedure_reexport
+
+    subroutine resolve_direct_public_procedure(arena, module_index, name, before_line, binding)
+        type(ast_arena_t), intent(in) :: arena
+        integer, intent(in) :: module_index, before_line
+        character(len=*), intent(in) :: name
+        type(declaration_binding_t), intent(out) :: binding
+        type(declaration_binding_t), allocatable :: locals(:)
+        character(len=:), allocatable :: error_msg
+        integer :: j, match
+
+        call clear_binding(binding)
+        select type (origin => arena%entries(module_index)%node)
+        type is (module_node)
+            if (origin%line >= before_line .or. .not. allocated(origin%procedure_indices)) return
+            call get_scope_bindings(arena, module_index, locals, error_msg)
+            if (len_trim(error_msg) /= 0) return
+            match = 0
+            do j = 1, size(locals)
+                if (.not. same_name(locals(j)%name, name)) cycle
+                if (match /= 0) return
+                if (locals(j)%binding_kind /= BINDING_SUBROUTINE .and. locals(j)%binding_kind /= BINDING_FUNCTION) return
+                if (.not. any(origin%procedure_indices == locals(j)%declaration_node_index)) return
+                if (locals(j)%scope_node_index /= module_index) return
+                match = j
+            end do
+            if (match == 0) return
+            if (.not. module_binding_is_public(arena, module_index, name)) return
+            binding = locals(match)
+        end select
+    end subroutine resolve_direct_public_procedure
 
     subroutine collect_scope_bindings(arena, scope_node_index, association, &
                                       bindings, count)
@@ -647,17 +871,23 @@ contains
         integer, intent(inout) :: count
         character(len=:), allocatable :: result_name
 
-        if (allocated(node%result_variable)) then
-            result_name = trim(node%result_variable)
-        else if (allocated(node%name)) then
-            result_name = trim(node%name)
-        else
-            return
-        end if
+        result_name = declared_function_result_name(node)
         if (len_trim(result_name) == 0) return
         call append_named_binding(bindings, count, result_name, scope_node_index, &
                                  scope_node_index, BINDING_FUNCTION_RESULT, association)
     end subroutine append_function_result
+
+    function declared_function_result_name(node) result(name)
+        type(function_def_node), intent(in) :: node
+        character(len=:), allocatable :: name
+
+        name = ""
+        ! With no RESULT clause the parser may allocate an empty string.
+        ! Only a nonempty explicit result replaces the function name.
+        if (allocated(node%result_variable)) name = trim(node%result_variable)
+        if (len_trim(name) /= 0) return
+        if (allocated(node%name)) name = trim(node%name)
+    end function declared_function_result_name
 
     subroutine append_associate_names(scope_node_index, node, association, bindings, &
                                       count)

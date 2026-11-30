@@ -3,7 +3,7 @@ module parser_assignment_module
         TK_STRING, &
         TK_KEYWORD, TK_NEWLINE
     use parser_state_module, only: parser_state_t, create_parser_state
-    use parser_expressions_module, only: parse_range, parse_logical_eqv
+    use parser_expressions_module, only: parse_range, parse_assignment_rhs
     use parser_utilities, only: peek_next_nontrivial_token
     use ast_arena_modern, only: ast_arena_t
     use ast_factory_core, only: push_assignment, push_complex_literal, &
@@ -53,9 +53,9 @@ contains
                     target_index = push_identifier(arena, id_token%text, &
                         id_token%line, &
                         id_token%column)
-                    ! Use parse_logical_eqv to exclude = operator (prevents chained
+                    ! Use parse_assignment_rhs to exclude = operator (prevents chained
                     ! assignment like a = b = c which is not valid Fortran)
-                    value_index = parse_logical_eqv(parser, arena)
+                    value_index = parse_assignment_rhs(parser, arena)
                     if (value_index > 0) then
                         stmt_index = push_assignment(arena, target_index, &
                             value_index, &
@@ -68,7 +68,7 @@ contains
                     target_index = push_identifier(arena, id_token%text, &
                         id_token%line, &
                         id_token%column)
-                    value_index = parse_logical_eqv(parser, arena)
+                    value_index = parse_assignment_rhs(parser, arena)
                     if (value_index > 0) then
                         stmt_index = push_assignment(arena, target_index, &
                             value_index, &
@@ -81,9 +81,9 @@ contains
                         id_token%line, &
                         id_token%column)
                     target_start_token = peek_next_nontrivial_token(parser)
-                    ! Use parse_logical_eqv to exclude = operator (prevents chained
+                    ! Use parse_assignment_rhs to exclude = operator (prevents chained
                     ! pointer assignment)
-                    value_index = parse_logical_eqv(parser, arena)
+                    value_index = parse_assignment_rhs(parser, arena)
                     if (value_index > 0) then
                         if (target_start_token%kind == TK_OPERATOR .and. &
                             trim(target_start_token%text) == "(") then
@@ -155,9 +155,9 @@ contains
 
                     target_start_token = peek_next_nontrivial_token(parser)
 
-                    ! Use parse_logical_eqv to exclude = operator (prevents chained
+                    ! Use parse_assignment_rhs to exclude = operator (prevents chained
                     ! assignment in array/derived type assignments)
-                    value_index = parse_logical_eqv(parser, arena)
+                    value_index = parse_assignment_rhs(parser, arena)
                     if (value_index > 0 .and. target_index > 0) then
                         if (.not. allocated(assignment_op)) assignment_op = "="
                         if (assignment_op == "=>") then

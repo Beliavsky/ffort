@@ -5,6 +5,12 @@
 - Project: https://github.com/lazy-fortran/fortfront
 - Pinned revision: `9a5896a1fce32c394fd02dd1da1bd261ea7a646f`
 - Original license: MIT, copyright (c) 2025 Christopher Albert.
+- Reproducible v851 patch: `vendor/patches/v851-upstream-to-vendored.reconstructed.patch`.
+  This single cumulative diff was reconstructed from the pinned upstream tree
+  and verified by replay against all 457 vendored v851 files, including the
+  minimal fpm.toml. It is not the original numbered series. The numbered
+  references below are retained as historical change descriptions and attribution;
+  not every historical patch or companion note was included in v851.
 - Original notice and full license: `vendor/fortfront/LICENSE`.
 - Included files: the original `src/` library tree, with two documented metadata fixes, a semantic-scope case-normalization fix, and targeted array-reference inference, procedure semicolon-boundary, named-kind semantics, complete procedure IF parsing, exponent-only real literal, and ERFC intrinsic registration, and expression keyword-wrapper, conversion-intrinsic type/rank, PURE/SIMPLE prefix-retention, and ELEMENTAL call type/rank metadata and subroutine strict-call validation fixes, nested legacy constructor parsing, and KIND selector/type-inquiry metadata corrections, nested SELECT body parsing, derived constructor/type/interface visibility, and physical source-location metadata corrections, scope-aware array-expression actual-argument type resolution, USE-associated array binding recognition, complete logical declaration initialization, empty typed legacy constructors, scoped named generic interfaces/results, bounded CLASS/type-bound declaration metadata, SELECTED_REAL_KIND registration and keyword-slot metadata, complete ELSE IF bodies, defined-operator precedence/results, logical selection/conversion intrinsic metadata, chained module PARAMETER declarations, dynamic CHARACTER allocatable descriptor matching, complete bounded FORALL metadata, and rounding/LOG10 intrinsic metadata. The minimal vendored `fpm.toml` disables upstream executables, examples, and tests; it does not remove library modules.
 - Local changes: `vendor/patches/0001-resolved-type-mode-and-character-kind.patch`, `vendor/patches/0002-case-insensitive-semantic-scope.patch`, `vendor/patches/0003-module-function-arguments-and-semicolons.patch`,
@@ -62,6 +68,9 @@ The INTENT spelling and continued-comment declaration fixes are documented in
 
 The SHAPE inquiry result type/rank/kind metadata addition is documented in
 `vendor/patches/0050-shape-intrinsic-metadata.md` and retained in its matching patch.
+
+The parenthesized STOP and ERROR STOP operand capture is documented in
+`vendor/patches/0167-parenthesized-stop-expressions.md` and its matching patch.
 
 ## Supplied utility source
 
@@ -331,3 +340,60 @@ bounded intrinsic REPEAT fallback metadata without a registry change. Patch
 default-INTEGER result metadata. Their exact deltas and explanations remain in
 `vendor/patches/0104-generic-intrinsic-repeat.*` and `0105-leadz.*`. No upstream
 authorship or endorsement of the separate interpreter implementation is implied.
+
+## BLOCK parser alignment
+
+Local MIT-licensed patch `vendor/patches/0141-block-parser.patch` adds compact
+ENDBLOCK handling, complete nested-body dispatch and keyword-spelled construct
+names. Its twelve-file delta and scope are documented in
+`vendor/patches/0141-block-parser.md`. The original FortFront license is retained;
+no upstream authorship or endorsement is implied.
+
+## Contextual names and continued CHARACTER selectors
+
+Local patch `vendor/patches/0161-contextual-names-length-comments.patch` handles
+`double` and `default` in specific name contexts and ignores continued selector
+comments without altering literals. The original FortFront license is retained.
+
+## SPREAD type metadata and per-entity array shape
+
+Local patch `vendor/patches/0162-spread-entity-dimension.patch` registers
+`SPREAD`, resolves the producer's type/rank metadata, and gives local
+entity bounds precedence over inherited DIMENSION attributes. The original
+FortFront license is retained.
+
+## ASSOCIATE continuation trivia
+
+Local patch `vendor/patches/0163-associate-header-trivia.patch` preserves later
+selectors after continuation comments. The original FortFront license is
+retained. Snapshot and fixed-array view semantics are implemented in the
+separate interpreter sources.
+
+## Additional intrinsic generic extensions
+
+Local patch `vendor/patches/0168-intrinsic-generic-extension.patch` extends
+the existing unmatched-generic producer fallback to the positional subset
+of `INT`, `MAX`, `MINVAL`, and `MAXVAL`. Details are in the companion patch
+notes. The original FortFront license is retained.
+
+Local patch `vendor/patches/0171-contextual-dummy-names.patch` keeps
+keyword-spelled names in procedure dummy lists. See the matching notes in
+`vendor/patches/0171-contextual-dummy-names.md`. The upstream license is unchanged.
+
+Local patch `vendor/patches/0172-qualified-component-element-type.patch` resolves
+the declared scalar type of a qualified array component element. See the
+matching notes; the upstream license is unchanged.
+
+The standard-mode implicit function result binding correction is recorded in
+`vendor/patches/0175-standard-implicit-function-result.patch`. In standard
+Fortran, a function without a RESULT clause uses the function name for the
+result even when the first top-level assignment is to a local variable.
+
+The RESHAPE/SHAPE query rank correction is retained in
+`vendor/patches/0176-reshape-shape-result-rank.patch`. For a direct
+intrinsic SHAPE operand, the RESHAPE result rank is the rank of the
+array passed to SHAPE, not the rank of the shape vector itself.
+
+Named MAIN statement-function classification and scoped explicit-interface
+recognition are recorded in
+`vendor/patches/0177-named-main-statement-functions.patch`.

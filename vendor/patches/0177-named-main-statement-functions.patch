@@ -1,0 +1,108 @@
+--- a/vendor/fortfront/src/frontend/frontend_compiler_api.f90
++++ b/vendor/fortfront/src/frontend/frontend_compiler_api.f90
+@@ -20,11 +20,15 @@
+         set_standardizer_input_mode
+     use ast_monomorphization, only: transform_monomorphization
+     use ast_nodes_data, only: multi_unit_container_node
++    use ast_nodes_core, only: program_node
++    use frontend_statement_spec_section, only: convert_statement_function_if_needed, &
++        update_spec_section_state
+     implicit none
+     private
+ 
+     type :: compiler_frontend_options_t
+         logical :: run_semantics = .true.
++        logical :: classify_main_statement_functions = .false.
+         ! Explicit opt-in for standard allocatable intrinsic assignment. Other
+         ! strict-mode policy checks remain active; existing API default stays.
+         logical :: allow_allocatable_reallocation = .false.
+@@ -58,6 +62,34 @@
+ 
+ contains
+ 
++    recursive subroutine classify_main_statement_functions(arena, root)
++        type(ast_arena_t), intent(inout) :: arena
++        integer, intent(in) :: root
++        integer, allocatable :: body(:), declarations(:)
++        integer :: j
++        logical :: in_spec
++
++        if (.not. arena%has_node_at(root)) return
++        select type (unit => arena%entries(root)%node)
++        type is (multi_unit_container_node)
++            if (.not. allocated(unit%body_indices)) return
++            body = unit%body_indices
++            do j = 1, size(body)
++                call classify_main_statement_functions(arena, body(j))
++            end do
++        type is (program_node)
++            if (.not. allocated(unit%body_indices)) return
++            body = unit%body_indices
++            declarations = [integer ::]
++            in_spec = .true.
++            do j = 1, size(body)
++                if (.not. in_spec) exit
++                call convert_statement_function_if_needed(arena, body(j), declarations)
++                call update_spec_section_state(arena, body(j), in_spec, declarations)
++            end do
++        end select
++    end subroutine classify_main_statement_functions
++
+     subroutine compile_frontend_from_string(source_code, result, options)
+         character(len=*), intent(in) :: source_code
+         type(compiler_frontend_result_t), intent(out) :: result
+@@ -117,6 +149,8 @@
+             end if
+         end if
+ 
++        if (opts%classify_main_statement_functions) &
++            call classify_main_statement_functions(result%arena, result%root_index)
+         result%parse_ok = result%root_index > 0
+         call move_alloc(local_tokens, result%tokens)
+ 
+--- a/vendor/fortfront/src/frontend/frontend_statement_spec_section.f90
++++ b/vendor/fortfront/src/frontend/frontend_statement_spec_section.f90
+@@ -3,9 +3,9 @@
+     use ast_arena_modern, only: ast_arena_t
+     use ast_nodes_core, only: assignment_node, call_or_subscript_node, &
+         identifier_node
+-    use ast_nodes_data, only: declaration_node
++    use ast_nodes_data, only: declaration_node, parameter_declaration_node
+     use ast_nodes_misc, only: blank_line_node, comment_node, contains_node, &
+-        data_statement_node, directive_node, &
++        data_statement_node, directive_node, interface_block_node, &
+         implicit_statement_node, import_statement_node, &
+         include_statement_node, intrinsic_statement_node, &
+         namelist_statement_node, statement_function_node, &
+@@ -155,7 +155,11 @@
+             type is (declaration_node)
+             declaration_indices = [declaration_indices, stmt_index]
+             return
+-            type is (use_statement_node)
++            type is (parameter_declaration_node)
++            return
++        type is (interface_block_node)
++            return
++        type is (use_statement_node)
+             return
+             type is (implicit_statement_node)
+             return
+--- a/vendor/fortfront/src/semantic/analyzers/semantic_explicit_interface_checker.f90
++++ b/vendor/fortfront/src/semantic/analyzers/semantic_explicit_interface_checker.f90
+@@ -19,7 +19,7 @@
+     use intrinsic_registry, only: is_intrinsic_function, is_intrinsic_subroutine
+     use frontend_compiler_resolution, only: declaration_binding_t, resolve_name_at_node, &
+         BINDING_DERIVED_TYPE, BINDING_GENERIC_INTERFACE, BINDING_INTRINSIC_ARRAY, &
+-        BINDING_INTRINSIC_PROCEDURE, BINDING_DECLARATION, ASSOCIATION_DIRECT
++        BINDING_INTRINSIC_PROCEDURE, BINDING_DECLARATION, BINDING_STATEMENT_FUNCTION, ASSOCIATION_DIRECT
+     use scope_manager, only: scope_stack_t
+     use string_utils_mod, only: to_lower
+     use type_system_unified, only: TARRAY, mono_type_t, poly_type_t
+@@ -572,6 +572,7 @@
+         ! external function requiring a procedure interface.
+         call resolve_name_at_node(arena, expr_index, proc_name, binding, binding_error)
+         if (binding%found .and. binding%binding_kind == BINDING_DERIVED_TYPE) return
++        if (binding%found .and. binding%binding_kind == BINDING_STATEMENT_FUNCTION) return
+         ! A scoped ISO_FORTRAN_ENV INTEGER_KINDS import is array data even
+         ! though no declaration node exists in the source arena.
+         if (binding%found .and. (binding%binding_kind == BINDING_INTRINSIC_ARRAY .or. &

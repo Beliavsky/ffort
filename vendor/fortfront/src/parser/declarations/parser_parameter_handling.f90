@@ -143,10 +143,12 @@ contains
                 cycle
             end if
 
-            ! A standard dummy-name slot is distinct from a lazy typed
-            ! parameter. Preserve PROCEDURE(interface) parsing, but do not
-            ! discard a dummy literally named PROCEDURE before ',' or ')'.
-            if (token%kind == TK_KEYWORD .and. to_lower(token%text) == "procedure") then
+            ! A bare name in a standard dummy slot can have keyword spelling.
+            ! It is not a lazy typed parameter when immediately followed by
+            ! the next formal separator or the closing parenthesis. Keep
+            ! typed forms such as PROCEDURE(interface) on their existing path.
+            if (token%kind == TK_KEYWORD .and. &
+                verify(to_lower(token%text), "abcdefghijklmnopqrstuvwxyz0123456789_") == 0) then
                 next_pos = parser%current_token + 1
                 next_token = parser%get_token_at_index(next_pos)
                 do while (next_token%kind == TK_WHITESPACE .or. &
@@ -197,7 +199,8 @@ contains
             lower_text == "cycle" .or. lower_text == "exit" .or. &
             lower_text == "return" .or. lower_text == "continue" .or. &
             lower_text == "double" .or. lower_text == "precision" .or. &
-            lower_text == "doubleprecision"
+            lower_text == "doubleprecision" .or. lower_text == "format" .or. &
+            lower_text == "default"
     end function can_keyword_be_identifier
 
     subroutine parse_parameter_group(parser, arena, param_indices)

@@ -60,7 +60,9 @@ program test_unlimited_formats
     call invalid('(*(g0))',[ty_derived_base+1],.false.,'G0 excludes derived objects')
     call invalid('(*(g0))',[-1],.false.,'G0 excludes invalid negative type sentinel')
     call invalid('(*(g0))',[0],.false.,'G0 excludes missing type')
-    call invalid('(*(g0))',[5],.false.,'G0 excludes unknown type')
+    call invalid('(*(g0))',[ty_complex+1],.false.,'G0 excludes unknown type')
+    call valid('(*(g0))',[ty_complex],.false.,'COMPLEX uses two G0 descriptors')
+    call invalid('(g0)',[ty_complex],.false.,'COMPLEX cannot bypass internal reversion guard')
     fmt='(*('//repeat('(',30)//'g0,g0'//repeat(')',30)//'))'
     call valid(fmt,[ty_integer,ty_integer],.false.,'64 format nodes including unlimited')
     fmt='(*('//repeat('(',30)//'g0,g0,g0'//repeat(')',30)//'))'
@@ -71,6 +73,10 @@ program test_unlimited_formats
     call valid('(*(g0))',types,.false.,'exact expanded value cap')
     deallocate(types);allocate(types(65537),source=ty_character)
     call invalid('(*(g0))',types,.true.,'expanded value cap exceeded')
+    deallocate(types);allocate(types(32768),source=ty_complex)
+    call valid('(*(g0))',types,.false.,'COMPLEX doubles expanded transfer count to limit')
+    deallocate(types);allocate(types(32769),source=ty_complex)
+    call invalid('(*(g0))',types,.true.,'COMPLEX expanded transfer count exceeds limit')
     deallocate(types);allocate(types(20000),source=ty_integer)
     call invalid('(*(10(""),i0))',types,.true.,'operation budget applies to unlimited traversal')
     d=diagnostic_t()

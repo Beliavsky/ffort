@@ -1,0 +1,52 @@
+--- a/vendor/fortfront/src/frontend/frontend_compiler_type_queries.f90
++++ b/vendor/fortfront/src/frontend/frontend_compiler_type_queries.f90
+@@ -1334,9 +1334,8 @@
+             if (result_type > 0 .and. kind_value > 0) &
+                 call set_intrinsic_metadata(node, result_type, kind_value, 0)
+         case ("reshape")
+-            if (result_rank < 1 .or. result_type <= 0) return
+-            call reshape_source_metadata(arena,node,visiting,result_type,kind_value)
+-            if (result_type > 0 .and. kind_value > 0) &
++            call reshape_source_metadata(arena,node,visiting,result_type,kind_value,result_rank)
++            if (result_type > 0 .and. kind_value > 0 .and. result_rank>0) &
+                 call set_intrinsic_metadata(node,result_type,kind_value,result_rank)
+         case ("storage_size")
+             kind_value=intrinsic_kind_argument(arena,node,name)
+@@ -1437,12 +1436,13 @@
+         handled=.true.
+     end subroutine resolve_complex_matrix_metadata
+ 
+-    subroutine reshape_source_metadata(arena,node,visiting,result_type,kind_value)
++    subroutine reshape_source_metadata(arena,node,visiting,result_type,kind_value,result_rank)
+         type(ast_arena_t),intent(inout)::arena
+         type(call_or_subscript_node),intent(in)::node
+         logical,intent(inout)::visiting(:)
+         integer,intent(out)::result_type,kind_value
+-        integer::j,idx,source,slot,actuals(4)
++        integer,intent(inout)::result_rank
++        integer::j,idx,source,slot,actuals(4),shape_source,rank_hint
+         logical::named
+         result_type=0;kind_value=0;source=0;actuals=0;named=.false.
+         if(.not.allocated(node%arg_indices))return
+@@ -1482,6 +1482,21 @@
+         call resolve_node_metadata(arena,source,visiting)
+         result_type=arena%entries(source)%node%resolved_type_kind
+         kind_value=arena%entries(source)%node%resolved_kind_value
++        ! SHAPE returns one integer per dimension of the source. Its own
++        ! rank (one) is not the number of dimensions of the RESHAPE result.
++        select type(shape_call=>arena%entries(actuals(2))%node)
++        type is(call_or_subscript_node)
++            if(.not.shape_call%is_intrinsic.or.shape_call%is_array_access.or..not.allocated(shape_call%name))return
++            if(to_lower(shape_call%name)/='shape'.or..not.allocated(shape_call%arg_indices))return
++            if(size(shape_call%arg_indices)/=1)return
++            shape_source=shape_call%arg_indices(1)
++        class default
++            return
++        end select
++        if(.not.arena%has_node_at(shape_source))return
++        call resolve_node_metadata(arena,shape_source,visiting)
++        rank_hint=arena%entries(shape_source)%node%resolved_rank
++        if(rank_hint>=1.and.rank_hint<=3)result_rank=rank_hint
+     end subroutine reshape_source_metadata
+ 
+     recursive subroutine resolve_size_metadata(arena, node, visiting)

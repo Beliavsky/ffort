@@ -224,6 +224,8 @@
         type(implicit_type_spec_t) :: type_spec  ! Type specification
         type(implicit_letter_spec_t), allocatable :: letter_specs(:)
         ! Letter ranges/singles
+        character(len=:), allocatable :: kind_selector_name
+        ! Bare named kind, independently scope-resolved by its consumer.
     contains
         procedure :: accept => implicit_statement_accept
         procedure :: assign => implicit_statement_assign
