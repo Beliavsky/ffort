@@ -3,7 +3,10 @@
 ffort is an experimental Fortran interpreter with an interactive REPL and a
 command-line runner for Fortran source files. Use it to explore expressions,
 try small programs and inspect values without compiling each program to an
-executable.
+executable. It was written using an OpenAI dot. As explained [here](docs/OFORT-COMPARISON.md)
+features have been added in very narrow pieces, leading to code bloat,
+so I recommend using [sfort](https://github.com/beliavsky/sfort) instead, which
+is better designed.
 
 **Built with [FortFront](https://github.com/lazy-fortran/fortfront).** Credit goes
 to Christopher Albert for the frontend library that provides parsing,
